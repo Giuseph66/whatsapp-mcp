@@ -93,11 +93,15 @@
 #chats-view > header .eyebrow,
 #chats-view > header .muted { display: none; }
 #chats-view > header h1 { margin: 0; font-size: 26px; }
+/* desktop: o título "Conversas" já está no topo da lista; o cabeçalho da página fica só com o Sair */
+#chats-view > header { justify-content: flex-end; margin-bottom: 10px; }
+#chats-view > header > div:first-child { display: none; }
+#chats-view > header .quiet { padding: 7px 14px; font-size: 13px; }
 
 #chats-view .viewer {
   grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
-  height: calc(100vh - 130px);
-  height: calc(100dvh - 130px);
+  height: calc(100vh - 110px);
+  height: calc(100dvh - 110px);
   min-height: 520px;
   color: var(--wa-text);
   background: var(--wa-panel);
@@ -139,12 +143,18 @@
 }
 #chats-view .chat-row[data-kind=group] .avatar,
 #chats-view .conversation[data-kind=group] .conv-id .avatar { border-radius: 14px; }
+/* atalho fixo "Você" */
+#chats-view .self-pin { background: var(--wa-header); }
+#chats-view .self-pin .avatar { font: 700 15px 'Trebuchet MS', sans-serif; color: var(--wa-accent-ink); background: var(--wa-accent); }
+#chats-view .self-pin strong { font-weight: 700; }
+#chats-view .self-pin .row-time { font-size: 11px; font-weight: 700; color: var(--wa-accent); }
 
 #chats-view .conversation-list .pagination { gap: 8px; padding: 8px 12px; background: var(--wa-panel); border-top: 1px solid var(--wa-line); }
 #chats-view .conversation-list .pagination button { padding: 8px; font-size: 12px; color: var(--wa-text); background: transparent; border-color: var(--wa-line); }
 
 /* --- cabeçalho da conversa --- */
-#chats-view .conversation { background: var(--wa-bg); }
+#chats-view .conversation { position: relative; background: var(--wa-bg); }
+.conv-actions { grid-area: tools; display: flex; gap: 2px; }
 #chats-view .conversation .viewer-title {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "id tools";
   gap: 8px 12px; align-items: center; min-height: 60px; padding: 8px 12px 8px 16px;
@@ -189,7 +199,7 @@
 #chats-view .message-list { display: flex; flex-direction: column; gap: 2px; padding: 10px clamp(16px, 6%, 64px) 16px; background: var(--wa-bg); }
 #chats-view[data-select=on] .message-list { padding-left: max(48px, 6%); }
 #chats-view .message {
-  position: relative; align-self: flex-start; max-width: min(65%, 560px); width: fit-content; margin: 10px 0 0; padding: 6px 9px 7px;
+  position: relative; display: flex; flex-direction: column; align-self: flex-start; max-width: min(65%, 560px); width: fit-content; margin: 10px 0 0; padding: 6px 9px 7px;
   color: var(--wa-text); background: var(--wa-in); border: 0; border-radius: 0 8px 8px 8px; box-shadow: var(--wa-shadow); cursor: pointer;
 }
 #chats-view .message.msg-cont { margin-top: 0; border-radius: 8px; }
@@ -206,7 +216,10 @@
 #chats-view .message.by-agent > strong { color: var(--wa-meta); }
 .msg-from-quiet { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 #chats-view .message > p { margin: 0; font-size: 14.5px; line-height: 1.42; white-space: pre-wrap; overflow-wrap: anywhere; }
-#chats-view .message > small { display: block; margin: 3px 0 -2px 12px; font-size: 11px; text-align: right; color: var(--wa-meta); }
+#chats-view .message > small { order: 9; align-self: flex-end; display: block; margin: 3px 0 -2px 12px; font-size: 11px; text-align: right; color: var(--wa-meta); } /* hora sempre no fim do balão, depois da foto */
+/* tema escuro: o balão enviado é verde-escuro; hora e links precisam de tons próprios para ler bem */
+[data-theme=dark] #chats-view .message.sent > small { color: #c3d3ce; }
+[data-theme=dark] #chats-view .message.sent :is(a, .quiet, > strong) { color: #a6f0d7; }
 #chats-view .message blockquote { margin: 0 0 6px; padding: 6px 9px; font-size: 13px; color: var(--wa-meta); background: rgb(128 128 128 / .12); border: 0; border-radius: 6px; }
 /* balão de foto/vídeo com largura própria (senão encolhe até a largura da legenda) */
 #chats-view .message:has(.message-media :is(img, video)) { width: min(330px, 100%); }
@@ -282,6 +295,62 @@
 .viewer-stage img { max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; }
 .media-viewer.zoomed .viewer-stage { place-items: start; }
 .media-viewer.zoomed .viewer-stage img { max-width: none; max-height: none; cursor: zoom-out; }
+
+/* --- menu ⋯ --- */
+.menu-sheet { width: min(360px, calc(100% - 32px)); }
+.menu-sheet.as-popover { position: fixed; inset: auto; margin: 0; max-height: min(70vh, 560px); overflow: auto; border-radius: 12px; }
+.menu-sheet.as-popover::backdrop { background: transparent; }
+.menu-list { display: grid; padding: 6px 0; }
+.menu-item {
+  display: flex; align-items: center; gap: 14px; width: 100%; margin: 0; padding: 11px 18px;
+  font: 400 15px 'Trebuchet MS', sans-serif; color: var(--wa-text); text-align: left; background: transparent; border: 0; border-radius: 0;
+}
+.menu-item .ico { color: var(--wa-meta); }
+.menu-item:hover { background: var(--wa-hover); }
+.menu-item:focus-visible { outline: 3px solid var(--wa-accent); outline-offset: -3px; }
+.menu-words { display: grid; min-width: 0; }
+.menu-words small { font-size: 12.5px; color: var(--wa-meta); }
+
+/* --- dados do contato --- */
+.contact-edit { display: grid; gap: 6px; padding: 4px 20px 18px; }
+.contact-edit label { margin: 8px 0 0; font-size: 14px; font-weight: 700; color: var(--wa-text); }
+.contact-edit :is(input:not([type=checkbox]), select, textarea) {
+  width: 100%; padding: 10px 12px; font: 15px 'Trebuchet MS', sans-serif; color: var(--wa-text);
+  background: var(--wa-panel); border: 1px solid var(--wa-meta); border-radius: 8px;
+}
+.contact-edit textarea { resize: vertical; }
+.contact-edit .contact-auto-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-weight: 400; }
+.contact-auto-row input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--wa-accent); }
+.contact-edit button[type=submit] { justify-self: end; width: auto; margin: 14px 0 0; padding: 11px 24px; color: var(--wa-accent-ink); background: var(--wa-accent); border-radius: 22px; }
+.contact-edit .sheet-note { padding: 0; }
+.contact-edit :is(input, select, textarea):focus-visible { outline: 3px solid var(--wa-accent); outline-offset: 1px; }
+
+/* --- anexo escolhido (antes de enviar) --- */
+.attach-chip { display: flex; align-items: center; gap: 12px; margin: 0; padding: 8px 10px 8px 14px; background: var(--wa-header); border-top: 1px solid var(--wa-line); }
+.attach-chip[hidden] { display: none; }
+.attach-kind { flex: none; padding: 4px 10px; font-size: 12px; font-weight: 700; color: var(--wa-accent-ink); background: var(--wa-accent); border-radius: 999px; }
+.attach-chip[data-tone=bad] .attach-kind { color: #fff; background: #b42318; }
+.attach-text { flex: 1; min-width: 0; }
+.attach-text strong, .attach-text small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-text strong { font-size: 14px; color: var(--wa-text); }
+.attach-text small { font-size: 12.5px; color: var(--wa-meta); }
+.attach-chip[data-tone=bad] .attach-text small { color: #b42318; font-weight: 700; }
+[data-theme=dark] .attach-chip[data-tone=bad] .attach-text small { color: #ff8a80; }
+#chats-view #attachment-name { display: none; } /* substituído pela prévia acima */
+
+/* soltar arquivo sobre a conversa */
+#chats-view .conversation[data-drop=on]::after {
+  content: "Solte para anexar"; position: absolute; inset: 0; z-index: 5; display: grid; place-items: center;
+  font-weight: 700; color: var(--wa-accent); background: rgb(0 113 92 / .1); border: 2px dashed var(--wa-accent); border-radius: inherit; pointer-events: none;
+}
+
+/* aviso rápido */
+.chat-toast {
+  position: absolute; left: 50%; bottom: 76px; z-index: 6; max-width: calc(100% - 32px); padding: 9px 16px;
+  font-size: 14px; color: #fff; background: rgb(17 27 33 / .92); border-radius: 8px;
+  opacity: 0; transform: translate(-50%, 8px); transition: opacity .18s ease-out, transform .18s ease-out; pointer-events: none;
+}
+.chat-toast.show { opacity: 1; transform: translate(-50%, 0); }
 
 @keyframes sheet-pop { from { opacity: 0; transform: translateY(8px); } }
 @keyframes sheet-up { from { transform: translateY(100%); } }

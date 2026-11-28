@@ -237,6 +237,32 @@ async def health(request: Request) -> Response:
     return JSONResponse({'status': 'ok'})
 
 
+def own_account() -> dict:
+    """Conta do WhatsApp vinculada a este bridge (o próprio dono), lida do banco do whatsmeow em modo somente leitura."""
+    path = STORE / 'whatsapp.db'
+    if not path.is_file():
+        return {'jid': None, 'lid': None, 'name': None}
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            row = db.execute('SELECT jid, lid, push_name FROM whatsmeow_device LIMIT 1').fetchone()
+    except sqlite3.Error:
+        row = None
+    if not row:
+        return {'jid': None, 'lid': None, 'name': None}
+    def bare(jid):  # "5566...:12@s.whatsapp.net" (aparelho) -> "5566...@s.whatsapp.net" (conversa)
+        if not jid or '@' not in jid:
+            return None
+        user, server = jid.split('@', 1)
+        return user.split(':', 1)[0].split('.', 1)[0] + '@' + server
+    return {'jid': bare(row[0]), 'lid': bare(row[1]), 'name': row[2] or None}
+
+
+async def me(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    return JSONResponse(own_account())
+
+
 async def status(request: Request) -> Response:
     if not authenticated(request):
         return JSONResponse({'error': 'Não autenticado'}, status_code=401)
@@ -794,7 +820,7 @@ http_mcp = secure_mcp.create_http_mcp()
 http_mcp_app = http_mcp.streamable_http_app()
 
 app = Starlette(
-    routes=[Route('/', page), Route('/chats', page), Route('/agents', page), Route('/activity', page), Route('/approvals', page), Route('/settings', page), Route('/transcriptions', page), Route('/contacts', page), Route('/groups', page), Route('/projects', page), Route('/login', login, methods=['POST']), Route('/logout', logout, methods=['POST']), Route('/api/status', status), Route('/api/health', health), Route('/api/password', change_password, methods=['POST']), Route('/api/media', make_media_endpoint(MediaService(STORE), authenticated)), Route('/api/chats', chats), Route('/api/chats/export', export_chat), Route('/api/activity', activity), Route('/api/contacts', contacts_endpoint, methods=['GET', 'POST']), Route('/api/projects', projects_endpoint, methods=['GET', 'POST']), Route('/api/projects/{project_id}/{action}', project_action, methods=['POST']), Route('/api/transcriptions', transcription_endpoint, methods=['GET', 'POST']), Route('/api/models', models_endpoint, methods=['GET', 'POST']), Route('/api/transcriptions/list', transcription_list), Route('/api/approvals', approvals), Route('/api/access-requests', access_requests_endpoint), Route('/api/access-requests/settings', access_settings_endpoint, methods=['POST']), Route('/api/access-requests/{request_id}/{action}', access_request_action, methods=['POST']), Route('/api/approvals/{request_id}/attachment', approval_attachment), Route('/api/approvals/{request_id}/{action}', approval_action, methods=['POST']), Route('/api/messages/send', manual_send, methods=['POST']), Route('/api/attachments/send', manual_attachment, methods=['POST']), Route('/api/agents', agents, methods=['GET', 'POST']), Route('/api/agents/{agent_id}/{action}', agent_action, methods=['POST']), Route('/api/messages', messages), Route('/api/qr', qr), Route('/api/reconnect', reconnect, methods=['POST']), Route('/static/{name}', static), Mount('/', app=http_mcp_app)],
+    routes=[Route('/', page), Route('/chats', page), Route('/agents', page), Route('/activity', page), Route('/approvals', page), Route('/settings', page), Route('/transcriptions', page), Route('/contacts', page), Route('/groups', page), Route('/projects', page), Route('/login', login, methods=['POST']), Route('/logout', logout, methods=['POST']), Route('/api/status', status), Route('/api/health', health), Route('/api/me', me), Route('/api/password', change_password, methods=['POST']), Route('/api/media', make_media_endpoint(MediaService(STORE), authenticated)), Route('/api/chats', chats), Route('/api/chats/export', export_chat), Route('/api/activity', activity), Route('/api/contacts', contacts_endpoint, methods=['GET', 'POST']), Route('/api/projects', projects_endpoint, methods=['GET', 'POST']), Route('/api/projects/{project_id}/{action}', project_action, methods=['POST']), Route('/api/transcriptions', transcription_endpoint, methods=['GET', 'POST']), Route('/api/models', models_endpoint, methods=['GET', 'POST']), Route('/api/transcriptions/list', transcription_list), Route('/api/approvals', approvals), Route('/api/access-requests', access_requests_endpoint), Route('/api/access-requests/settings', access_settings_endpoint, methods=['POST']), Route('/api/access-requests/{request_id}/{action}', access_request_action, methods=['POST']), Route('/api/approvals/{request_id}/attachment', approval_attachment), Route('/api/approvals/{request_id}/{action}', approval_action, methods=['POST']), Route('/api/messages/send', manual_send, methods=['POST']), Route('/api/attachments/send', manual_attachment, methods=['POST']), Route('/api/agents', agents, methods=['GET', 'POST']), Route('/api/agents/{agent_id}/{action}', agent_action, methods=['POST']), Route('/api/messages', messages), Route('/api/qr', qr), Route('/api/reconnect', reconnect, methods=['POST']), Route('/static/{name}', static), Mount('/', app=http_mcp_app)],
     middleware=[Middleware(BaseHTTPMiddleware, dispatch=protect)],
     lifespan=lifespan,
 )

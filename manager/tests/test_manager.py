@@ -65,6 +65,17 @@ def test_status_reports_approvals_that_need_the_owner(setup):
     assert client.get('/api/status').json()['approvals'] == {'pending': 2, 'uncertain': 2}
 
 
+def test_me_identifies_the_linked_account_without_device_suffix(setup):
+    module, client = setup
+    assert client.get('/api/me').status_code == 401
+    client.post('/login', headers={'origin': module.ORIGIN}, data={'password': module.PASSWORD})
+    assert client.get('/api/me').json() == {'jid': None, 'lid': None, 'name': None}  # ainda não vinculado
+    with sqlite3.connect(module.STORE / 'whatsapp.db') as db:
+        db.execute('CREATE TABLE whatsmeow_device (jid TEXT PRIMARY KEY, lid TEXT, push_name TEXT)')
+        db.execute("INSERT INTO whatsmeow_device VALUES ('5566999990000:12@s.whatsapp.net', '123456789:12@lid', 'Dono')")
+    assert client.get('/api/me').json() == {'jid': '5566999990000@s.whatsapp.net', 'lid': '123456789@lid', 'name': 'Dono'}
+
+
 def test_graph_is_hourly_for_24h_and_calendar_days_otherwise(setup):
     module, client = setup
     with sqlite3.connect(module.STORE / 'messages.db') as db:
