@@ -33,6 +33,8 @@ DEFAULTS = {
     'auto_media': False,
     # Uma notificação por agente, atualizada no lugar, com o botão de pânico.
     'notify_activity': True,
+    # Notificação do celular mostra o pedido (agente, conversa, texto) e traz Aprovar/Recusar.
+    'push_details': True,
     # Uma notificação por envio pendente, com os botões Enviar / Recusar.
     'notify_sends': True,
 }

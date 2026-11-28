@@ -105,6 +105,8 @@ def notify_pending(store: Path, access):
                 continue
             # Um único push de resumo por rodada; o service worker usa a mesma tag e substitui a notificação anterior.
             payload = {'body': summary(events, new), 'tag': TAG, 'url': '/approvals'}
+            with suppress(sqlite3.Error, OSError):
+                payload.update(quick_payload(store, access, events, new) or {})
             try:
                 webpush(json.loads(value), json.dumps(payload), vapid_private_key=str(store / 'push-vapid.pem'), vapid_claims={'sub': 'https://localhost'}, timeout=10, ttl=3600, headers=URGENT)
             except WebPushException as exc:
@@ -119,6 +121,39 @@ def notify_pending(store: Path, access):
 
 
 TAG = 'whatsapp-mcp-manager'
+QUICK_ACTIONS = [{'action': 'approve', 'title': 'Aprovar'}, {'action': 'reject', 'title': 'Recusar'}]
+
+
+def quick_payload(store: Path, access, events, new) -> dict | None:
+    """Com UM único pedido aguardando (e ainda não avisado), a notificação mostra o que é e traz Aprovar/Recusar.
+
+    Vários pedidos: só o resumo, para não aprovar às cegas. O botão usa a sessão do painel no aparelho
+    (cookie), então só quem está logado nele consegue decidir. Desligável em Configurações (push_details).
+    """
+    import access_requests
+    pending = [event for event, _ in events if event.startswith(('send:', 'access:'))]
+    if len(pending) != 1 or pending[0] not in new:
+        return None
+    settings = access_requests.get_settings(access)
+    if not settings['push_details']:
+        return None
+    kind, ident = pending[0].split(':', 1)
+    with access.connect() as db:
+        if kind == 'access':
+            row = db.execute('SELECT r.chat_jid, r.scope, a.name FROM access_requests r JOIN agents a ON a.id = r.agent_id WHERE r.id = ? AND r.status = \'pending\'', (ident,)).fetchone()
+        else:
+            row = db.execute('SELECT s.chat_jid, s.body, a.name, s.media_name FROM send_requests s LEFT JOIN agents a ON a.id = s.agent_id WHERE s.id = ? AND s.status = \'pending\'', (ident,)).fetchone()
+    if not row:
+        return None
+    chat = access_requests.chat_names(store / 'messages.db', {row[0]}).get(row[0]) or row[0].split('@')[0]
+    if kind == 'access':
+        title = f'{row[2]} pede acesso'[:80]
+        body = f'{chat}: {access_requests.label(row[1], settings["auto_send"])}'
+    else:
+        text = ' '.join((row[1] or '').split())
+        title = f'{row[2] or "Agente"} quer enviar'[:80]
+        body = f'Para {chat}: ' + (f'«{text[:110]}{"…" if len(text) > 110 else ""}»' if text else f'anexo {row[3] or ""}'.strip())
+    return {'title': title, 'body': body[:200], 'actions': QUICK_ACTIONS, 'quick': {'kind': kind, 'id': ident}}
 # Urgency: high vira prioridade alta no FCM; sem isso o Android segura o aviso (Doze) até o aparelho acordar,
 # por exemplo ao abrir o app. Aprovações precisam chegar com o app fechado e a tela apagada.
 URGENT = {'Urgency': 'high'}

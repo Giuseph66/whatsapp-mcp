@@ -74,17 +74,18 @@
     const suspicious = num('access-suspicious', 'Bloquear após mensagem suspeita recebida nas últimas (horas, 0 desativa)', 0, 720);
     const media = check(form, 'access-media', 'Anexos também saem sem aprovação (desligado: cada arquivo pede aprovação)');
     const activity = check(form, 'access-activity', 'Notificação de atividade por agente, com botão “Pausar agente”');
+    const pushDetails = check(form, 'access-push-details', 'Notificação do celular mostra o pedido (agente, conversa, texto) e traz Aprovar/Recusar; desligado: só um resumo');
     const sendsNote = check(form, 'access-sends', 'Notificação Enviar/Recusar para envios pendentes (uma por vez, em fila)');
     const note = el('p', 'muted'); form.append(el('button', '', 'Salvar notificações'), feedback, note);
     const anchor = view.querySelector('.settings-panel'); (anchor ? anchor.parentNode : view).insertBefore(panel, anchor ? anchor.nextSibling : null);
-    const fill = (s) => { desktop.checked = s.notify_desktop; urgency.value = s.urgency; auto.checked = s.auto_send; expire.value = s.expire_minutes; cooldown.value = s.cooldown_minutes; max.value = s.max_pending; chars.value = s.auto_max_chars; perHour.value = s.auto_max_per_hour; links.checked = s.auto_block_links; groups.checked = s.auto_block_groups; suspicious.value = s.auto_suspicious_hours; activity.checked = s.notify_activity; media.checked = s.auto_media; sendsNote.checked = s.notify_sends; };
+    const fill = (s) => { desktop.checked = s.notify_desktop; urgency.value = s.urgency; auto.checked = s.auto_send; expire.value = s.expire_minutes; cooldown.value = s.cooldown_minutes; max.value = s.max_pending; chars.value = s.auto_max_chars; perHour.value = s.auto_max_per_hour; links.checked = s.auto_block_links; groups.checked = s.auto_block_groups; suspicious.value = s.auto_suspicious_hours; activity.checked = s.notify_activity; media.checked = s.auto_media; sendsNote.checked = s.notify_sends; pushDetails.checked = s.push_details; };
     fetch('/api/access-requests').then((r) => r.ok ? r.json() : Promise.reject()).then((data) => {
       fill(data.settings);
       note.textContent = data.desktop_available ? '' : 'notify-send não encontrado neste servidor: os pedidos aparecem somente no painel.';
     }).catch(() => { feedback.textContent = 'Não foi possível carregar.'; });
     form.addEventListener('submit', async (event) => {
       event.preventDefault(); feedback.textContent = 'Salvando…';
-      const body = {notify_desktop: desktop.checked, urgency: urgency.value, auto_send: auto.checked, expire_minutes: Number(expire.value), cooldown_minutes: Number(cooldown.value), max_pending: Number(max.value), auto_max_chars: Number(chars.value), auto_max_per_hour: Number(perHour.value), auto_block_links: links.checked, auto_block_groups: groups.checked, auto_suspicious_hours: Number(suspicious.value), notify_activity: activity.checked, auto_media: media.checked, notify_sends: sendsNote.checked};
+      const body = {notify_desktop: desktop.checked, urgency: urgency.value, auto_send: auto.checked, expire_minutes: Number(expire.value), cooldown_minutes: Number(cooldown.value), max_pending: Number(max.value), auto_max_chars: Number(chars.value), auto_max_per_hour: Number(perHour.value), auto_block_links: links.checked, auto_block_groups: groups.checked, auto_suspicious_hours: Number(suspicious.value), notify_activity: activity.checked, auto_media: media.checked, notify_sends: sendsNote.checked, push_details: pushDetails.checked};
       try {
         const r = await fetch('/api/access-requests/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
         const data = await r.json(); if (!r.ok) throw Error(data.error || '');

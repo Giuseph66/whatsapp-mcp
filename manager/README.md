@@ -31,7 +31,7 @@ MANAGER_PORT=18765 MANAGER_PASSWORD="$(cat ~/.config/whatsapp-mcp-manager/passwo
 
 Acesse `http://127.0.0.1:18765/`. Não coloque a senha em arquivos versionados. O painel abre o banco de mensagens em modo somente leitura, nunca cria um banco vazio para mascarar falhas, e mostra `—` quando indisponível. A API de conexão do bridge é consultada usando seu token privado, e apresenta o QR Code somente após autenticação.
 
-O painel possui arquivos de instalação PWA e opção de Web Push em Configurações, para Chrome no Android. Os avisos omitem conteúdo das conversas; a ativação exige permissão no dispositivo. A entrega real no celular e o acesso HTTPS externo ainda precisam ser validados. O preparo para Cloudflare e a separação do MCP estão descritos em [ACESSO_EXTERNO.md](ACESSO_EXTERNO.md).
+O painel possui arquivos de instalação PWA e opção de Web Push em Configurações, para Chrome no Android. Os avisos de vários pedidos omitem conteúdo; o de um único pedido mostra o que é e traz Aprovar/Recusar (desligável em Configurações); a ativação exige permissão no dispositivo. A entrega real no celular e o acesso HTTPS externo ainda precisam ser validados. O preparo para Cloudflare e a separação do MCP estão descritos em [ACESSO_EXTERNO.md](ACESSO_EXTERNO.md).
 
 Teste local do painel:
 

@@ -48,9 +48,44 @@ def test_pending_events_sent_once_without_sensitive_content(monkeypatch, tmp_pat
     push.subscribe(tmp_path, sample())
     sent = []
     monkeypatch.setattr(push, 'webpush', lambda *args, **kwargs: sent.append(json.loads(args[1])))
+    import access_requests
+    access_requests.save_settings(access, {'push_details': False})  # privacidade: só resumo, sem conteúdo
     push.notify_pending(tmp_path, access)
     push.notify_pending(tmp_path, access)
     assert sent == [{'body': '1 envio aguardando aprovação.', 'tag': 'whatsapp-mcp-manager', 'url': '/approvals'}]
+
+
+def test_single_pending_request_gets_quick_approve_buttons(monkeypatch, tmp_path):
+    import access_requests
+    import sqlite3
+    with sqlite3.connect(tmp_path / 'messages.db') as db:
+        db.execute('CREATE TABLE chats (jid TEXT PRIMARY KEY, name TEXT, last_message_time TIMESTAMP)')
+        db.execute("INSERT INTO chats VALUES ('5511@s.whatsapp.net', 'Laura', '2026-11-28')")
+    access = AccessStore(tmp_path / 'manager.db')
+    agent, _ = access.create_agent('Claude Code')
+    push.public_key(tmp_path)
+    push.subscribe(tmp_path, sample())
+    sent = []
+    monkeypatch.setattr(push, 'webpush', lambda *args, **kwargs: sent.append((json.loads(args[1]), kwargs)))
+    request = access_requests.create(access, tmp_path / 'messages.db', agent, '5511@s.whatsapp.net', 'full', 'teste')
+    push.notify_pending(tmp_path, access)
+    payload, kwargs = sent[0]
+    assert payload['quick'] == {'kind': 'access', 'id': request['request_id']}
+    assert payload['title'] == 'Claude Code pede acesso' and payload['body'].startswith('Laura: Contexto completo')
+    assert [a['action'] for a in payload['actions']] == ['approve', 'reject'] and kwargs['headers'] == {'Urgency': 'high'}
+    with access.connect() as db:
+        db.execute("INSERT INTO send_requests(id, agent_id, chat_jid, body, status) VALUES ('s1', ?, '5511@s.whatsapp.net', 'texto do envio', 'pending')", (agent,))
+    push.notify_pending(tmp_path, access)
+    assert 'quick' not in sent[1][0] and sent[1][0]['body'] == '1 envio e 1 pedido de acesso aguardando aprovação.'  # vários: sem botões
+    with access.connect() as db:
+        db.execute("UPDATE access_requests SET status = 'rejected'")
+    send_only = tmp_path / 'second'
+    send_only.mkdir()
+    push.public_key(send_only)
+    push.subscribe(send_only, sample())
+    push.notify_pending(send_only, access)
+    payload = sent[2][0]
+    assert payload['quick'] == {'kind': 'send', 'id': 's1'} and payload['title'] == 'Claude Code quer enviar' and '«texto do envio»' in payload['body']
 
 
 def test_many_pending_events_become_one_summary_push(monkeypatch, tmp_path):
