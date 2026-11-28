@@ -1,0 +1,763 @@
+"""Painel local inicial. Não expõe o servidor MCP original."""
+import hmac
+import json
+from datetime import date
+import asyncio
+import hashlib
+import os
+import stat
+import shutil
+import io
+import secrets
+import sqlite3
+import time
+import uuid
+from contextlib import closing, asynccontextmanager, suppress
+from collections import deque
+from pathlib import Path
+
+import httpx
+import qrcode
+import qrcode.image.svg
+
+from access import AccessStore
+from catalog import Catalog
+from media import MediaService, make_media_endpoint
+import outbound
+import transcriptions
+import secure_mcp
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from starlette.routing import Route, Mount
+
+ROOT = Path(__file__).resolve().parents[1]
+STORE = Path(os.environ.get('MANAGER_DATA_DIR', ROOT / 'whatsapp-bridge' / 'store'))
+STATIC = Path(__file__).parent / 'static'
+PORT = int(os.environ.get('MANAGER_PORT', '8765'))
+ORIGIN = f'http://127.0.0.1:{PORT}'
+USERNAME = os.environ.get('MANAGER_USERNAME', 'admin')
+PASSWORD = os.environ.get('MANAGER_PASSWORD', '')
+SESSION_LIFETIME = 30 * 24 * 3600
+if len(PASSWORD) < 24:
+    raise RuntimeError('Defina MANAGER_PASSWORD com pelo menos 24 caracteres aleatórios.')
+failures: list[float] = []
+mcp_calls_by_agent: dict[str, deque[float]] = {}
+started_at = time.monotonic()
+last_cpu: tuple[int, int] | None = None
+
+
+def session_hash(token: str) -> str:
+    return hmac.new(PASSWORD.encode(), token.encode(), hashlib.sha256).hexdigest()
+
+
+def authenticated(request: Request) -> bool:
+    token = request.cookies.get('manager_session', '')
+    if not token or len(token) > 256:
+        return False
+    with agent_store().connect() as db:
+        return bool(db.execute('SELECT 1 FROM admin_sessions WHERE token_hash = ? AND expires_at > ?', (session_hash(token), int(time.time()))).fetchone())
+
+
+async def page(request: Request) -> Response:
+    return FileResponse(STATIC / ('index.html' if authenticated(request) else 'login.html'))
+
+
+async def static(request: Request) -> Response:
+    name = request.path_params['name']
+    if name not in ('app.css', 'app.js', 'login.css', 'login.js', 'media.js', 'theme.js', 'catalog.js'):
+        return Response(status_code=404)
+    return FileResponse(STATIC / name)
+
+
+def password_digest(password: str, salt: bytes) -> bytes:
+    return hashlib.scrypt(password.encode('utf-8'), salt=salt, n=2**15, r=8, p=1, maxmem=64 * 1024 * 1024)
+
+
+def ensure_admin() -> None:
+    with agent_store().connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        if not db.execute('SELECT 1 FROM admin_users LIMIT 1').fetchone():
+            salt = secrets.token_bytes(16)
+            db.execute('INSERT INTO admin_users (username, salt, password_hash) VALUES (?, ?, ?)', (USERNAME, salt, password_digest(PASSWORD, salt)))
+
+
+def valid_admin(username: str, password: str) -> bool:
+    if len(username) > 100 or len(password) > 256:
+        return False
+    ensure_admin()
+    with agent_store().connect() as db:
+        row = db.execute('SELECT salt, password_hash FROM admin_users WHERE username = ?', (username,)).fetchone()
+    salt, expected = row if row else (b'\0' * 16, b'\0' * 32)
+    return hmac.compare_digest(password_digest(password, salt), expected) and row is not None
+
+
+async def change_password(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    now = time.monotonic()
+    failures[:] = [x for x in failures if now - x < 60]
+    if len(failures) >= 10:
+        return JSONResponse({'error': 'Aguarde um minuto e tente novamente.'}, status_code=429)
+    try:
+        if int(request.headers.get('content-length', '0')) > 4096:
+            raise ValueError()
+        body = await request.json()
+        current, new = body.get('current_password'), body.get('new_password')
+        if not isinstance(current, str) or not isinstance(new, str) or not 16 <= len(new) <= 256 or len(current) > 256:
+            raise ValueError()
+        ensure_admin()
+        with agent_store().connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT username, salt, password_hash FROM admin_users LIMIT 1').fetchone()
+            if not row or not hmac.compare_digest(password_digest(current, row[1]), row[2]):
+                failures.append(now)
+                db.execute("INSERT INTO audit_events (actor, action, status) VALUES ('admin', 'auth.change_password', 'denied')")
+                return JSONResponse({'error': 'Senha atual incorreta'}, status_code=403)
+            salt = secrets.token_bytes(16)
+            db.execute("UPDATE admin_users SET salt = ?, password_hash = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE username = ?", (salt, password_digest(new, salt), row[0]))
+            db.execute('DELETE FROM admin_sessions WHERE token_hash != ?', (session_hash(request.cookies.get('manager_session', '')),))
+            db.execute("INSERT INTO audit_events (actor, action, status) VALUES ('admin', 'auth.change_password', 'success')")
+        return JSONResponse({'status': 'updated'})
+    except (ValueError, AttributeError):
+        return JSONResponse({'error': 'A nova senha deve ter entre 16 e 256 caracteres.'}, status_code=400)
+
+
+async def login(request: Request) -> Response:
+    if request.headers.get('origin') != ORIGIN:
+        return Response(status_code=403)
+    now = time.monotonic()
+    failures[:] = [x for x in failures if now - x < 60]
+    if len(failures) >= 10:
+        return Response('Aguarde um minuto e tente novamente.', status_code=429)
+    if int(request.headers.get('content-length', '0')) > 2048:
+        return Response(status_code=413)
+    form = await request.form()
+    supplied = str(form.get('password', ''))
+    username = str(form.get('username', 'admin'))
+    valid_password = valid_admin(username, supplied)
+    with agent_store().connect() as db:
+        db.execute("INSERT INTO audit_events (actor, action, status) VALUES ('admin', 'auth.login', ?)", ('success' if valid_password else 'denied',))
+    if not valid_password:
+        failures.append(now)
+        return RedirectResponse('/?erro=1', status_code=303)
+    token = secrets.token_urlsafe(32)
+    with agent_store().connect() as db:
+        db.execute('DELETE FROM admin_sessions WHERE expires_at <= ?', (int(time.time()),))
+        db.execute('INSERT INTO admin_sessions (token_hash, expires_at) VALUES (?, ?)', (session_hash(token), int(time.time()) + SESSION_LIFETIME))
+    response = RedirectResponse('/', status_code=303)
+    response.set_cookie('manager_session', token, httponly=True, samesite='strict', secure=request.url.scheme == 'https', max_age=SESSION_LIFETIME, path='/')
+    return response
+
+
+async def logout(request: Request) -> Response:
+    if request.headers.get('origin') != ORIGIN:
+        return Response(status_code=403)
+    token = request.cookies.get('manager_session', '')
+    if token and len(token) <= 256:
+        with agent_store().connect() as db:
+            db.execute('DELETE FROM admin_sessions WHERE token_hash = ?', (session_hash(token),))
+            db.execute("INSERT INTO audit_events (actor, action, status) VALUES ('admin', 'auth.logout', 'success')")
+    response = RedirectResponse('/', status_code=303)
+    response.delete_cookie('manager_session', path='/')
+    return response
+
+
+def system_metrics() -> dict:
+    global last_cpu
+    result = {'cpu_percent': None, 'memory_percent': None, 'storage_percent': None, 'uptime_seconds': int(time.monotonic() - started_at)}
+    try:
+        fields = Path('/proc/stat').read_text().splitlines()[0].split()[1:]
+        values = [int(value) for value in fields]
+        total, idle = sum(values), values[3] + values[4]
+        if last_cpu and total > last_cpu[0]:
+            result['cpu_percent'] = round(100 * (1 - (idle - last_cpu[1]) / (total - last_cpu[0])), 1)
+        last_cpu = total, idle
+        info = {}
+        for line in Path('/proc/meminfo').read_text().splitlines():
+            key, _, value = line.partition(':')
+            if key in ('MemTotal', 'MemAvailable'):
+                info[key] = int(value.split()[0])
+        if info.get('MemTotal'):
+            result['memory_percent'] = round(100 * (1 - info['MemAvailable'] / info['MemTotal']), 1)
+        usage = shutil.disk_usage(STORE)
+        if usage.total:
+            result['storage_percent'] = round(100 * usage.used / usage.total, 1)
+    except (OSError, ValueError, IndexError, KeyError):
+        pass
+    return result
+
+
+def metrics(days: int = 7) -> dict:
+    path = STORE / 'messages.db'
+    if not path.is_file():
+        return {'available': False}
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        total, sent, received, audio, documents, today = db.execute("SELECT COUNT(*), COALESCE(SUM(is_from_me = 1),0), COALESCE(SUM(is_from_me = 0),0), COALESCE(SUM(media_type = 'audio'),0), COALESCE(SUM(media_type = 'document'),0), COALESCE(SUM(date(timestamp, 'localtime') = date('now','localtime')),0) FROM messages").fetchone()
+        chats, groups = db.execute("SELECT COUNT(*), COALESCE(SUM(jid LIKE '%@g.us'),0) FROM chats").fetchone()
+        graph = db.execute("SELECT date(timestamp, 'localtime') AS day, COALESCE(SUM(is_from_me=0),0), COALESCE(SUM(is_from_me=1),0) FROM messages WHERE julianday(timestamp) >= julianday('now', ?) GROUP BY day ORDER BY day", (f'-{days} days',)).fetchall()
+    result = {'available': True, 'messages': total, 'sent': sent, 'received': received, 'chats': chats, 'groups': groups, 'audio': audio, 'documents': documents, 'today': today, 'contacts': None, 'graph': [{'date': day, 'received': inbound, 'sent': outbound_count} for day, inbound, outbound_count in graph]}
+    contacts = STORE / 'whatsapp.db'
+    if contacts.is_file():
+        try:
+            with closing(sqlite3.connect(contacts.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+                result['contacts'] = db.execute('SELECT COUNT(DISTINCT their_jid) FROM whatsmeow_contacts').fetchone()[0]
+        except sqlite3.Error:
+            pass
+    with agent_store().connect() as db:
+        agents, active = db.execute('SELECT COUNT(*), COALESCE(SUM(active=1),0) FROM agents').fetchone()
+        calls, success, errors, returned = db.execute("SELECT COUNT(*), COALESCE(SUM(status='success'),0), COALESCE(SUM(status IN ('error','denied')),0), COALESCE(SUM(CASE WHEN tool IN ('list_messages','search_messages','get_conversation_by_date_range','get_message_context','get_unread_messages','download_media','search_transcriptions') THEN result_count ELSE 0 END),0) FROM mcp_calls").fetchone()
+        unique = db.execute('SELECT COUNT(*) FROM (SELECT DISTINCT chat_jid, message_id FROM mcp_message_access)').fetchone()[0]
+        transcripts = db.execute("SELECT COUNT(*) FROM transcriptions WHERE status='done'").fetchone()[0]
+        sent_by_agents = db.execute("SELECT COUNT(*) FROM send_requests WHERE agent_id IS NOT NULL AND status='sent'").fetchone()[0]
+    result.update({'agents': agents, 'agents_active': active, 'calls': calls, 'calls_success': success, 'calls_errors': errors, 'messages_consulted': returned, 'messages_unique': unique, 'transcribed': transcripts, 'sent_by_agents': sent_by_agents})
+    return result
+
+
+async def health(request: Request) -> Response:
+    return JSONResponse({'status': 'ok'})
+
+
+async def status(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    state = {'state': 'unavailable', 'connected': False, 'paired': False}
+    try:
+        token = (STORE / '.bridge-token').read_text().strip()
+        async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
+            result = await client.get('http://127.0.0.1:8080/api/connection', headers={'Authorization': f'Bearer {token}'})
+            result.raise_for_status()
+            data = result.json()
+            state = {k: data.get(k) for k in ('state', 'connected', 'paired', 'updatedAt')}
+            state['qrAvailable'] = bool(data.get('qrCode'))
+    except (OSError, httpx.HTTPError, ValueError):
+        pass
+    try:
+        days = int(request.query_params.get('days', '7'))
+        if days not in (1, 7, 30):
+            raise ValueError()
+        counts = metrics(days)
+    except ValueError:
+        return JSONResponse({'error': 'Período inválido'}, status_code=400)
+    except sqlite3.Error:
+        counts = {'available': False}
+    return JSONResponse({'connection': state, 'metrics': counts, 'system': system_metrics()})
+
+
+def open_messages():
+    return sqlite3.connect((STORE / 'messages.db').resolve().as_uri() + '?mode=ro', uri=True)
+
+
+async def chats(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    query = request.query_params.get('q', '')
+    try:
+        page = int(request.query_params.get('page', '0'))
+        if len(query) > 200 or not 0 <= page <= 10000:
+            raise ValueError()
+        kind = request.query_params.get('kind', '')
+        if kind not in ('', 'group'):
+            raise ValueError()
+        with closing(open_messages()) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute("SELECT jid, name, last_message_time FROM chats WHERE (? = '' OR jid LIKE '%@g.us') AND (instr(lower(coalesce(name, '')), lower(?)) > 0 OR instr(jid, ?) > 0) ORDER BY last_message_time DESC, jid LIMIT 50 OFFSET ?", (kind, query, query, page * 50)).fetchall()
+            return JSONResponse({'chats': [dict(row) for row in rows]})
+    except ValueError:
+        return JSONResponse({'error': 'Filtro inválido'}, status_code=400)
+    except sqlite3.Error:
+        return JSONResponse({'error': 'Banco indisponível'}, status_code=503)
+
+
+def conversation_filter(request: Request) -> tuple[str, list]:
+    jid, query = request.query_params.get('chat_jid', ''), request.query_params.get('q', '')
+    after, before = request.query_params.get('after', ''), request.query_params.get('before', '')
+    kind = request.query_params.get('type', '')
+    if not jid or len(jid) > 120 or len(query) > 200 or kind not in ('', 'text', 'audio', 'image', 'sticker', 'video', 'document'):
+        raise ValueError()
+    for value in (after, before):
+        if value and (len(value) != 10 or date.fromisoformat(value).isoformat() != value):
+            raise ValueError()
+    if after and before and after > before:
+        raise ValueError()
+    where = ["m.chat_jid = ?", "(instr(lower(coalesce(m.content, '')), lower(?)) > 0 OR instr(coalesce(m.content, ''), ?) > 0)"]
+    params = [jid, query, query]
+    if after:
+        where.append("date(m.timestamp, 'localtime') >= ?")
+        params.append(after)
+    if before:
+        where.append("date(m.timestamp, 'localtime') <= ?")
+        params.append(before)
+    if kind == 'text':
+        where.append("coalesce(m.media_type, '') = ''")
+    elif kind:
+        where.append('m.media_type = ?')
+        params.append(kind)
+    return ' AND '.join(where), params
+
+
+async def messages(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    jid = request.query_params.get('chat_jid', '')
+    try:
+        page = int(request.query_params.get('page', '0'))
+        if not 0 <= page <= 10000:
+            raise ValueError()
+        where, params = conversation_filter(request)
+        with closing(open_messages()) as db:
+            db.row_factory = sqlite3.Row
+            sql = "SELECT m.id,m.sender,m.content,m.timestamp,m.is_from_me,m.media_type,m.quoted_message_id,m.filename,q.content AS quoted_content FROM messages m LEFT JOIN messages q ON q.chat_jid=m.chat_jid AND q.id=m.quoted_message_id WHERE " + where + " ORDER BY m.timestamp DESC,m.id DESC LIMIT 50 OFFSET ?"
+            rows = db.execute(sql, [*params,page * 50]).fetchall()
+        messages = [dict(row) for row in rows]
+        if messages:
+            placeholders = ','.join('?' for _ in messages)
+            with agent_store().connect() as control:
+                sent = dict(control.execute('SELECT r.message_id, a.name FROM send_requests r JOIN agents a ON a.id = r.agent_id WHERE r.chat_jid = ? AND r.status = ? AND r.message_id IN (' + placeholders + ')', (jid, 'sent', *[row['id'] for row in messages])).fetchall())
+                transcripts = {row[0]: {'status': row[1], 'text': row[2]} for row in control.execute('SELECT message_id, status, text FROM transcriptions WHERE chat_jid = ? AND message_id IN (' + placeholders + ')', (jid, *[row['id'] for row in messages])).fetchall()}
+            for message in messages:
+                message['agent_name'] = sent.get(message['id'])
+                message['transcription'] = transcripts.get(message['id'])
+        return JSONResponse({'messages': messages})
+    except ValueError:
+        return JSONResponse({'error': 'Filtro inválido'}, status_code=400)
+    except sqlite3.Error:
+        return JSONResponse({'error': 'Banco indisponível'}, status_code=503)
+
+
+async def export_chat(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    fmt = request.query_params.get('format', '')
+    if fmt not in ('txt', 'json', 'md'):
+        return JSONResponse({'error': 'Formato inválido'}, status_code=400)
+    try:
+        where, params = conversation_filter(request)
+        with closing(open_messages()) as db:
+            count, size = db.execute("SELECT COUNT(*),COALESCE(SUM(length(CAST(coalesce(m.content,'') AS BLOB))),0) FROM messages m WHERE " + where, params).fetchone()
+            if count > 5000 or size > 5 * 1024 * 1024:
+                return JSONResponse({'error': 'A exportação excede o limite; filtre por período.'}, status_code=413)
+            db.row_factory = sqlite3.Row
+            rows = [dict(row) for row in db.execute('SELECT m.id,m.chat_jid,m.sender,m.content,m.timestamp,m.is_from_me,m.media_type,m.quoted_message_id FROM messages m WHERE ' + where + ' ORDER BY m.timestamp,m.id', params).fetchall()]
+        if fmt == 'json':
+            output = json.dumps(rows, ensure_ascii=False, indent=2)
+            mime = 'application/json'
+        else:
+            output = '\n'.join((f"[{row['timestamp']}] {'Você' if row['is_from_me'] else row['sender']}: {row['content'] or '[' + str(row['media_type'] or 'conteúdo indisponível') + ']'}" if fmt == 'txt' else f"**{row['timestamp']} · {'Você' if row['is_from_me'] else row['sender']}**\n\n{row['content'] or '[' + str(row['media_type'] or 'conteúdo indisponível') + ']'}\n") for row in rows)
+            mime = 'text/plain'
+        return Response(output, media_type=mime, headers={'Content-Disposition': f'attachment; filename="conversa.{fmt}"'})
+    except (ValueError, sqlite3.Error):
+        return JSONResponse({'error': 'Filtro ou banco inválido'}, status_code=400)
+
+
+def agent_store() -> AccessStore:
+    return AccessStore(STORE / 'manager.db')
+
+
+async def agents(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.method == 'GET':
+        with agent_store().connect() as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute('SELECT id, name, active, created_at, last_access_at FROM agents ORDER BY created_at DESC').fetchall()
+            grants = db.execute('SELECT agent_id, permission, chat_jid FROM agent_permissions ORDER BY chat_jid').fetchall()
+        return JSONResponse({'agents': [dict(row) for row in rows], 'grants': [dict(row) for row in grants]})
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    try:
+        if int(request.headers.get('content-length', '0')) > 4096:
+            raise ValueError()
+        body = await request.json()
+        name = body.get('name')
+        if not isinstance(name, str):
+            raise ValueError()
+        agent_id, token = agent_store().create_agent(name)
+        return JSONResponse({'id': agent_id, 'token': token}, status_code=201)
+    except (ValueError, AttributeError):
+        return JSONResponse({'error': 'Nome inválido'}, status_code=400)
+
+
+async def agent_action(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    agent_id, action = request.path_params['agent_id'], request.path_params['action']
+    try:
+        store = agent_store()
+        if action == 'revoke':
+            store.revoke(agent_id)
+        elif action == 'rotate':
+            return JSONResponse({'token': store.rotate_token(agent_id)})
+        elif action in ('grant', 'ungrant'):
+            if int(request.headers.get('content-length', '0')) > 4096:
+                raise ValueError()
+            body = await request.json()
+            permission, jid = body.get('permission'), body.get('chat_jid')
+            if permission not in ('read_contacts', 'read_groups', 'read_chats', 'read_messages', 'read_media', 'transcribe_audio', 'send_text', 'send_image', 'send_audio', 'send_document', 'send_video') or not isinstance(jid, str):
+                raise ValueError()
+            if action == 'grant':
+                store.grant(agent_id, permission, jid)
+            else:
+                store.ungrant(agent_id, permission, jid)
+        else:
+            return JSONResponse({'error': 'Ação não encontrada'}, status_code=404)
+        return Response(status_code=204)
+    except (ValueError, AttributeError):
+        return JSONResponse({'error': 'Solicitação inválida'}, status_code=400)
+
+
+async def activity(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    agent_id = request.query_params.get('agent_id', '')
+    tool = request.query_params.get('tool', '')
+    state = request.query_params.get('status', '')
+    if len(agent_id) > 100 or len(tool) > 100 or state not in ('', 'success', 'denied', 'error'):
+        return JSONResponse({'error': 'Filtro inválido'}, status_code=400)
+    with agent_store().connect() as db:
+        db.row_factory = sqlite3.Row
+        calls = db.execute("SELECT request_id, occurred_at, agent_id, tool, chat_jid, result_count, new_unique_count, duration_ms, status FROM mcp_calls WHERE (? = '' OR agent_id = ?) AND (? = '' OR tool = ?) AND (? = '' OR status = ?) ORDER BY occurred_at DESC, rowid DESC LIMIT 100", (agent_id, agent_id, tool, tool, state, state)).fetchall()
+        admin = db.execute('SELECT occurred_at, actor, action, target, permission, chat_jid, status FROM audit_events ORDER BY occurred_at DESC, id DESC LIMIT 100').fetchall()
+    return JSONResponse({'calls': [dict(row) for row in calls], 'admin': [dict(row) for row in admin]})
+
+
+async def send_via_bridge(jid: str, body: str, media_path: str | None = None) -> tuple[bool, str | None]:
+    token = (STORE / '.bridge-token').read_text().strip()
+    async with httpx.AsyncClient(trust_env=False, timeout=65) as client:
+        result = await client.post('http://127.0.0.1:8080/api/send', headers={'Authorization': f'Bearer {token}'}, json={'recipient': jid, 'message': body, 'media_path': media_path or ''})
+        result.raise_for_status()
+        data = result.json()
+        message_id = data.get('message_id')
+        return data.get('success') is True, message_id if isinstance(message_id, str) else None
+
+
+async def execute_approval(request_id: str, action: str) -> tuple[int, str]:
+    store = agent_store()
+    with store.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT agent_id, chat_jid, body, status, media_path, media_name, media_sha256, media_kind FROM send_requests WHERE id = ?', (request_id,)).fetchone()
+        if not row or row[3] != 'pending':
+            return 409, 'Solicitação não está pendente.'
+        agent, jid, body, _, media_path, media_name, media_sha, media_kind = row
+        if action == 'reject':
+            db.execute("UPDATE send_requests SET status = 'rejected', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?", (request_id,))
+            db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('admin', 'send.reject', ?, ?, 'success')", (request_id, jid))
+            return 200, 'rejected'
+        if agent:
+            allowed = db.execute("SELECT 1 FROM agents a JOIN agent_permissions p ON p.agent_id = a.id WHERE a.id = ? AND a.active = 1 AND p.permission = ? AND p.chat_jid = ?", (agent, {'image': 'send_image', 'video': 'send_video', 'audio': 'send_audio', 'document': 'send_document'}.get(media_kind, 'send_text'), jid)).fetchone()
+            if not allowed:
+                return 403, 'O agente não possui mais permissão.'
+        db.execute("UPDATE send_requests SET status = 'sending', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?", (request_id,))
+        db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('admin', 'send.approve', ?, ?, 'success')", (request_id, jid))
+    message_id = None
+    try:
+        if media_path:
+            checked_path = await asyncio.to_thread(outbound.verify_snapshot, media_path, media_sha)
+            result = await send_via_bridge(jid, body, checked_path)
+        else:
+            result = await send_via_bridge(jid, body)
+        success, message_id = result if isinstance(result, tuple) else (result, None)
+        final = 'sent' if success else 'unknown'
+    except (OSError, httpx.HTTPError, ValueError):
+        final = 'unknown'
+    with store.connect() as db:
+        db.execute("UPDATE send_requests SET status = ?, message_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'sending'", (final, message_id, request_id))
+        db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('system', 'send.result', ?, ?, ?)", (request_id, jid, final))
+    return 200, final
+
+
+async def approvals(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    with agent_store().connect() as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute('SELECT r.id, r.agent_id, a.name AS agent_name, r.chat_jid, r.body, r.status, r.created_at, r.updated_at, r.media_name, r.media_kind FROM send_requests r LEFT JOIN agents a ON a.id = r.agent_id ORDER BY r.created_at DESC LIMIT 100').fetchall()
+    return JSONResponse({'requests': [dict(row) for row in rows]})
+
+
+async def approval_action(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    action = request.path_params['action']
+    if action not in ('approve', 'reject'):
+        return JSONResponse({'error': 'Ação inválida'}, status_code=404)
+    code, status = await execute_approval(request.path_params['request_id'], action)
+    return JSONResponse({'status': status}, status_code=code)
+
+
+async def manual_send(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    try:
+        if int(request.headers.get('content-length', '0')) > 12000:
+            raise ValueError()
+        payload = await request.json()
+        jid, body = payload.get('chat_jid'), payload.get('message')
+        from access import JID
+        if not isinstance(jid, str) or len(jid) > 120 or not JID.fullmatch(jid) or not isinstance(body, str) or not body.strip() or len(body) > 4096:
+            raise ValueError()
+        with closing(open_messages()) as db:
+            if not db.execute('SELECT 1 FROM chats WHERE jid = ?', (jid,)).fetchone():
+                raise ValueError()
+        request_id = str(uuid.uuid4())
+        with agent_store().connect() as db:
+            db.execute("INSERT INTO send_requests (id, agent_id, chat_jid, body, status) VALUES (?, NULL, ?, ?, 'pending')", (request_id, jid, body))
+            db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('admin', 'send.manual', ?, ?, 'success')", (request_id, jid))
+        code, status = await execute_approval(request_id, 'approve')
+        return JSONResponse({'id': request_id, 'status': status}, status_code=code)
+    except (ValueError, AttributeError, sqlite3.Error):
+        return JSONResponse({'error': 'Mensagem ou conversa inválida'}, status_code=400)
+
+
+async def manual_attachment(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    snapshot_path = None
+    try:
+        size = int(request.headers.get('content-length', '0'))
+        if size <= 0 or size > outbound.MAX_BYTES + 65536:
+            return JSONResponse({'error': 'Anexo excede o limite de 20 MiB'}, status_code=413)
+        form = await request.form(max_files=1, max_fields=3)
+        jid, caption, upload = form.get('chat_jid'), form.get('message', ''), form.get('file')
+        from access import JID
+        if not isinstance(jid, str) or len(jid) > 120 or not JID.fullmatch(jid) or not isinstance(caption, str) or len(caption) > 4096 or not upload or not getattr(upload, 'filename', None):
+            raise ValueError('Dados inválidos')
+        kind = outbound.classify(upload.filename)
+        if kind == 'audio' and caption.strip():
+            raise ValueError('Áudios não aceitam legenda; envie o texto separadamente')
+        with closing(open_messages()) as db:
+            if not db.execute('SELECT 1 FROM chats WHERE jid = ?', (jid,)).fetchone():
+                raise ValueError('Conversa não encontrada')
+        content = await upload.read(outbound.MAX_BYTES + 1)
+        if len(content) > outbound.MAX_BYTES:
+            return JSONResponse({'error': 'Anexo excede o limite de 20 MiB'}, status_code=413)
+        snapshot_path, name, digest, kind = await asyncio.to_thread(outbound.snapshot, io.BytesIO(content), upload.filename, kind)
+        request_id = str(uuid.uuid4())
+        with agent_store().connect() as db:
+            db.execute("INSERT INTO send_requests (id, agent_id, chat_jid, body, status, media_path, media_name, media_sha256, media_kind) VALUES (?, NULL, ?, ?, 'pending', ?, ?, ?, ?)", (request_id, jid, caption, snapshot_path, name, digest, kind))
+            db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('admin', 'send.manual', ?, ?, 'success')", (request_id, jid))
+        snapshot_path = None
+        code, status = await execute_approval(request_id, 'approve')
+        return JSONResponse({'id': request_id, 'status': status}, status_code=code)
+    except (ValueError, AttributeError, sqlite3.Error, OSError) as exc:
+        return JSONResponse({'error': str(exc) or 'Anexo inválido'}, status_code=400)
+    finally:
+        if snapshot_path:
+            Path(snapshot_path).unlink(missing_ok=True)
+
+
+async def approval_attachment(request: Request) -> Response:
+    if not authenticated(request):
+        return Response(status_code=401)
+    with agent_store().connect() as db:
+        row = db.execute('SELECT media_path, media_sha256, media_kind, media_name FROM send_requests WHERE id = ?', (request.path_params['request_id'],)).fetchone()
+    if not row or not row[0]:
+        return Response(status_code=404)
+    try:
+        path = await asyncio.to_thread(outbound.verify_snapshot, row[0], row[1])
+        from media import media_mime, content_disposition, stream_file
+        from starlette.responses import StreamingResponse
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        file = os.fdopen(fd, 'rb')
+        try:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > outbound.MAX_BYTES or hashlib.file_digest(file, 'sha256').hexdigest() != row[1]:
+                raise ValueError('Anexo alterado')
+            file.seek(0)
+            mime = media_mime(row[2], file.read(32))
+            return StreamingResponse(stream_file(file, 0, info.st_size), media_type=mime, headers={'Content-Disposition': content_disposition(row[2], mime, row[3]), 'Content-Length': str(info.st_size), 'Content-Security-Policy': "default-src 'none'; sandbox"})
+        except BaseException:
+            file.close()
+            raise
+    except (OSError, ValueError):
+        return Response(status_code=404)
+
+
+async def transcription_endpoint(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    try:
+        if request.method == 'POST':
+            if request.headers.get('origin') != ORIGIN:
+                return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+            data = await request.json()
+            jid, message_id = data.get('chat_jid', ''), data.get('message_id', '')
+            if not isinstance(jid, str) or not isinstance(message_id, str):
+                raise ValueError('Dados inválidos')
+            result = transcriptions.enqueue(agent_store(), MediaService(STORE), jid, message_id)
+            with agent_store().connect() as db:
+                db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('admin', 'transcription.request', ?, ?, 'success')", (message_id, jid))
+        else:
+            jid, message_id = request.query_params.get('chat_jid', ''), request.query_params.get('message_id', '')
+            result = transcriptions.get(agent_store(), jid, message_id)
+            if not result:
+                return JSONResponse({'status': 'none'})
+        return JSONResponse(result)
+    except (ValueError, AttributeError, transcriptions.MediaError):
+        return JSONResponse({'error': 'Áudio inválido ou indisponível'}, status_code=400)
+
+
+async def transcription_list(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    try:
+        rows = transcriptions.search(agent_store(), request.query_params.get('q', ''), status=request.query_params.get('status', ''), page=int(request.query_params.get('page', '0')))
+        return JSONResponse({'transcriptions': rows})
+    except ValueError:
+        return JSONResponse({'error': 'Filtro inválido'}, status_code=400)
+
+
+@asynccontextmanager
+async def lifespan(application):
+    task = asyncio.create_task(transcriptions.worker(agent_store(), MediaService(STORE)))
+    try:
+        async with http_mcp.session_manager.run():
+            yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+def catalog() -> Catalog:
+    return Catalog(agent_store(), STORE / 'messages.db', STORE / 'whatsapp.db')
+
+
+async def contacts_endpoint(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    try:
+        if request.method == 'GET':
+            return JSONResponse({'contacts': catalog().contacts_page(request.query_params.get('q', ''), int(request.query_params.get('page', '0')))})
+        if request.headers.get('origin') != ORIGIN:
+            return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+        if int(request.headers.get('content-length', '0')) > 8000:
+            raise ValueError('Dados inválidos')
+        body = await request.json()
+        catalog().update_contact(body.get('chat_jid'), body.get('category'), body.get('notes'), body.get('tags'))
+        return Response(status_code=204)
+    except (ValueError, TypeError, AttributeError):
+        return JSONResponse({'error': 'Dados inválidos'}, status_code=400)
+    except (sqlite3.Error, OSError):
+        return JSONResponse({'error': 'Banco de contatos indisponível'}, status_code=503)
+
+
+async def projects_endpoint(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.method == 'GET':
+        return JSONResponse({'projects': catalog().projects()})
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    try:
+        if int(request.headers.get('content-length', '0')) > 8000:
+            raise ValueError()
+        body = await request.json()
+        project_id = catalog().create_project(body.get('name'), body.get('github_repo', ''), body.get('notes', ''))
+        return JSONResponse({'id': project_id}, status_code=201)
+    except (ValueError, TypeError, AttributeError):
+        return JSONResponse({'error': 'Dados inválidos'}, status_code=400)
+
+
+async def project_action(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    action = request.path_params['action']
+    if action not in ('assign', 'unassign', 'grant', 'revoke'):
+        return Response(status_code=404)
+    try:
+        if int(request.headers.get('content-length', '0')) > 4096:
+            raise ValueError()
+        body = await request.json()
+        project_id = request.path_params['project_id']
+        if action in ('assign', 'unassign'):
+            catalog().associate(project_id, body.get('chat_jid'), remove=action == 'unassign')
+        else:
+            agent_id = body.get('agent_id')
+            if not isinstance(agent_id, str) or len(agent_id) > 100:
+                raise ValueError()
+            catalog().grant_project(agent_id, project_id, remove=action == 'revoke')
+        return Response(status_code=204)
+    except (ValueError, TypeError, AttributeError, sqlite3.Error):
+        return JSONResponse({'error': 'Dados inválidos'}, status_code=400)
+
+
+async def qr(request: Request) -> Response:
+    if not authenticated(request):
+        return Response(status_code=401)
+    try:
+        token = (STORE / '.bridge-token').read_text().strip()
+        async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
+            result = await client.get('http://127.0.0.1:8080/api/connection', headers={'Authorization': f'Bearer {token}'})
+            result.raise_for_status()
+            code = result.json().get('qrCode')
+        if not isinstance(code, str) or not code:
+            return Response(status_code=404)
+        image = qrcode.make(code, image_factory=qrcode.image.svg.SvgPathImage)
+        output = io.BytesIO()
+        image.save(output)
+        return Response(output.getvalue(), media_type='image/svg+xml')
+    except (OSError, httpx.HTTPError, ValueError):
+        return Response(status_code=503)
+
+
+async def reconnect(request: Request) -> Response:
+    if not authenticated(request):
+        return Response(status_code=401)
+    if request.headers.get('origin') != ORIGIN:
+        return Response(status_code=403)
+    try:
+        token = (STORE / '.bridge-token').read_text().strip()
+        async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
+            result = await client.post('http://127.0.0.1:8080/api/connection/reconnect', headers={'Authorization': f'Bearer {token}'})
+            result.raise_for_status()
+        return Response(status_code=204)
+    except (OSError, httpx.HTTPError):
+        return Response(status_code=503)
+
+
+async def protect(request: Request, call_next):
+    if request.headers.get('host') != f'127.0.0.1:{PORT}':
+        return Response(status_code=400)
+    if request.url.path == '/mcp':
+        authorization = request.headers.get('authorization', '')
+        agent_id = agent_store().authenticate(authorization[7:]) if authorization.startswith('Bearer ') else None
+        if not agent_id:
+            return JSONResponse({'error': 'Token inválido'}, status_code=401, headers={'WWW-Authenticate': 'Bearer'})
+        now = time.monotonic()
+        calls = mcp_calls_by_agent.setdefault(agent_id, deque())
+        while calls and now - calls[0] >= 60:
+            calls.popleft()
+        if len(calls) >= 120:
+            return JSONResponse({'error': 'Limite de chamadas atingido'}, status_code=429, headers={'Retry-After': '60'})
+        calls.append(now)
+    response = await call_next(request)
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers.setdefault('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+    return response
+
+
+http_mcp = secure_mcp.create_http_mcp()
+http_mcp_app = http_mcp.streamable_http_app()
+
+app = Starlette(
+    routes=[Route('/', page), Route('/chats', page), Route('/agents', page), Route('/activity', page), Route('/approvals', page), Route('/settings', page), Route('/transcriptions', page), Route('/contacts', page), Route('/groups', page), Route('/projects', page), Route('/login', login, methods=['POST']), Route('/logout', logout, methods=['POST']), Route('/api/status', status), Route('/api/health', health), Route('/api/password', change_password, methods=['POST']), Route('/api/media', make_media_endpoint(MediaService(STORE), authenticated)), Route('/api/chats', chats), Route('/api/chats/export', export_chat), Route('/api/activity', activity), Route('/api/contacts', contacts_endpoint, methods=['GET', 'POST']), Route('/api/projects', projects_endpoint, methods=['GET', 'POST']), Route('/api/projects/{project_id}/{action}', project_action, methods=['POST']), Route('/api/transcriptions', transcription_endpoint, methods=['GET', 'POST']), Route('/api/transcriptions/list', transcription_list), Route('/api/approvals', approvals), Route('/api/approvals/{request_id}/attachment', approval_attachment), Route('/api/approvals/{request_id}/{action}', approval_action, methods=['POST']), Route('/api/messages/send', manual_send, methods=['POST']), Route('/api/attachments/send', manual_attachment, methods=['POST']), Route('/api/agents', agents, methods=['GET', 'POST']), Route('/api/agents/{agent_id}/{action}', agent_action, methods=['POST']), Route('/api/messages', messages), Route('/api/qr', qr), Route('/api/reconnect', reconnect, methods=['POST']), Route('/static/{name}', static), Mount('/', app=http_mcp_app)],
+    middleware=[Middleware(BaseHTTPMiddleware, dispatch=protect)],
+    lifespan=lifespan,
+)

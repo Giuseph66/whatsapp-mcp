@@ -1,0 +1,18 @@
+[Unit]
+Description=WhatsApp MCP Manager local
+After=whatsapp-mcp-bridge.service
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@/whatsapp-mcp-server
+EnvironmentFile=@USER_HOME@/.config/whatsapp-mcp-manager/environment
+ExecStart=@ROOT@/whatsapp-mcp-server/.venv/bin/python -m uvicorn --app-dir @ROOT@/manager app:app --host 127.0.0.1 --port ${MANAGER_PORT} --no-access-log --log-level warning
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,218 @@
+/*
+ * Tela de login. Carregado depois de app.css, por isso tudo fica escopado em body.login
+ * e sobrescreve só o que o login precisa (label/input/button/h1 globais são do painel).
+ *
+ * Cores: pares texto/fundo >= 4.5:1 e bordas de campo >= 3:1 nos dois temas.
+ * O tema vem de html[data-theme] (theme.js), igual ao resto do painel.
+ */
+
+:root { color-scheme: light; }
+[data-theme=dark] { color-scheme: dark; }
+
+body.login {
+  --muted: #566a60;
+  --card: #fcfdfb;
+  --field-bg: #fff;
+  --field-border: #6f8578;
+  --accent: #226548;
+  --accent-hover: #1b5239;
+  --accent-ink: #fff;
+  --focus: #226548;
+  --err-ink: #9b2c26;
+  --err-bg: #fdeeed;
+  --err-border: #d99a95;
+  --shadow: 0 1px 2px rgb(32 45 41 / .06), 0 12px 32px rgb(32 45 41 / .08);
+
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 24px 16px;
+}
+
+[data-theme=dark] body.login {
+  --muted: #b6c5ba;
+  --card: var(--surface);
+  --field-bg: #141f19;
+  --field-border: #86a090;
+  --accent: #84c5a1;
+  --accent-hover: #9bd3b3;
+  --accent-ink: #0f1d16;
+  --focus: #9bd3b3;
+  --err-ink: #ffb4ad;
+  --err-bg: #3a1f1d;
+  --err-border: #8f4a45;
+  --shadow: 0 12px 40px rgb(0 0 0 / .35);
+}
+
+/* Card */
+.login-box {
+  width: min(460px, 100%);
+  padding: 48px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+
+.login-box .brand-mark { margin-bottom: 28px; }
+
+.login-box .eyebrow {
+  margin: 0;
+  font-size: 12px;
+  letter-spacing: .12em;
+  color: var(--muted);
+}
+
+.login-box h1 {
+  margin: 10px 0 12px;
+  font-size: 40px;
+  line-height: 1.1;
+}
+
+.login-box .lede {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+/* Erro (?erro=1). `hidden` precisa vencer o display:flex abaixo. */
+.login-error {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 24px 0 0;
+  padding: 12px 14px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--err-ink);
+  background: var(--err-bg);
+  border: 1px solid var(--err-border);
+  border-radius: 8px;
+}
+
+.login-error[hidden] { display: none; }
+
+.login-error::before {
+  content: "!";
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--err-bg);
+  background: var(--err-ink);
+  border-radius: 50%;
+}
+
+/* Formulário */
+.login-box form { margin-top: 28px; }
+
+.login-box .field + .field { margin-top: 20px; }
+
+.login-box label {
+  margin-bottom: 8px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.login-box input {
+  min-height: 50px;
+  padding: 12px 14px;
+  font-size: 16px;
+  color: var(--ink);
+  background: var(--field-bg);
+  border: 1px solid var(--field-border);
+  border-radius: 8px;
+  transition: border-color .15s ease-out, outline-color .15s ease-out;
+}
+
+.login-box input:hover { border-color: var(--ink); }
+
+.login-box input:focus,
+.login-box input:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  border-color: var(--focus);
+}
+
+.login-box input[aria-invalid=true] { border-color: var(--err-ink); }
+
+/* Chrome pinta o autofill de azul claro e ignora background-color; o box-shadow inset vence. */
+.login-box input:-webkit-autofill,
+.login-box input:autofill {
+  -webkit-text-fill-color: var(--ink);
+  caret-color: var(--ink);
+  box-shadow: 0 0 0 100px var(--field-bg) inset;
+}
+
+/* Mostrar/ocultar senha */
+.password-wrap { position: relative; }
+
+.password-wrap input { padding-right: 92px; }
+
+.login-box .reveal {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  width: auto;
+  margin: 0;
+  padding: 8px 12px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--accent);
+  background: none;
+  border-radius: 6px;
+  transform: translateY(-50%);
+}
+
+[data-theme=dark] .login-box .reveal { color: var(--focus); }
+
+.login-box .reveal:hover { background: var(--bg); }
+
+/* Entrar */
+.login-box .submit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 50px;
+  margin-top: 28px;
+  font-size: 16px;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-radius: 8px;
+  transition: background-color .15s ease-out;
+}
+
+.login-box .submit:hover { background: var(--accent-hover); }
+
+.login-box .reveal:focus-visible,
+.login-box .submit:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.login-box .footnote {
+  margin-top: 28px;
+  padding-top: 20px;
+  font-size: 13px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 480px) {
+  .login-box { padding: 32px 22px; }
+  .login-box h1 { font-size: 32px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-box input,
+  .login-box .submit { transition: none; }
+}

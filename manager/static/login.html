@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Entrar · WhatsApp MCP Manager</title>
+  <script src="/static/theme.js"></script>
+  <script src="/static/login.js" defer></script>
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/login.css">
+</head>
+<body class="login">
+  <main class="login-box">
+    <div class="brand-mark" aria-hidden="true">w<span>.</span></div>
+    <p class="eyebrow">WHATSAPP MCP MANAGER</p>
+    <h1>Seu espaço privado<br>de trabalho.</h1>
+    <p class="muted lede">Entre para acompanhar sua conexão e os dados locais.</p>
+    <p id="login-error" class="login-error" role="alert" hidden>Usuário ou senha incorretos. Tente novamente.</p>
+    <form method="post" action="/login">
+      <div class="field">
+        <label for="username">Usuário</label>
+        <input type="text" name="username" id="username" value="admin" required autocomplete="username" autocapitalize="none" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="password">Senha de acesso</label>
+        <div class="password-wrap">
+          <input type="password" name="password" id="password" required autocomplete="current-password" autofocus>
+          <button type="button" id="password-toggle" class="reveal" aria-controls="password">Mostrar</button>
+        </div>
+      </div>
+      <button type="submit" class="submit">Entrar no painel <span aria-hidden="true">→</span></button>
+    </form>
+    <p class="footnote">Acesso restrito a este computador.</p>
+  </main>
+</body>
+</html>

@@ -1,3 +1,5 @@
+> **WhatsApp MCP Manager (português):** instruções locais, estado da implementação e limitações em [manager/README.md](manager/README.md). Segurança: [manager/SECURANCA.md](manager/SECURANCA.md). Backup: [manager/BACKUP.md](manager/BACKUP.md).
+
 # WhatsApp MCP Server
 
 [![CI](https://github.com/verygoodplugins/whatsapp-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/verygoodplugins/whatsapp-mcp/actions/workflows/ci.yml)
