@@ -415,7 +415,7 @@ class SecureService:
         sender = SENDER or (lambda *args: sending.bridge_send(self.messages.parent, *args))
         code, final = await sending.execute(self.access, result['request_id'], 'approve', sender, actor=agent, require_auto=True)
         if code != 200:
-            return result
+            return {**result, 'message': f'Aguardando aprovação humana: {final}. Nada foi enviado.'}
         message = {'sent': 'Enviado (conversa com envio autorizado).', 'unknown': 'Resultado incerto: confira no WhatsApp antes de repetir.'}.get(final, final)
         return {'request_id': result['request_id'], 'status': final, 'message': message}
 

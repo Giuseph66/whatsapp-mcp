@@ -1,0 +1,123 @@
+"""Notificações Web Push locais; somente endpoints FCM do Chrome Android."""
+import asyncio
+import base64
+import fcntl
+import json
+import os
+import re
+import sqlite3
+from contextlib import closing, suppress
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from pywebpush import WebPushException, webpush
+from requests import RequestException
+
+
+def _b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
+
+
+def public_key(store: Path) -> str:
+    path = store / 'push-vapid.pem'
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'r+b') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        data = f.read()
+        if not data:
+            key = ec.generate_private_key(ec.SECP256R1())
+            data = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+            f.write(data)
+            f.flush()
+        key = serialization.load_pem_private_key(data, password=None)
+    return _b64(key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint))
+
+
+def database(store: Path):
+    path = store / 'push.db'
+    if not path.exists():
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            pass
+    db = sqlite3.connect(path, timeout=5)
+    db.execute('PRAGMA foreign_keys=ON')
+    db.execute('CREATE TABLE IF NOT EXISTS subscriptions (endpoint TEXT PRIMARY KEY, value TEXT NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS delivered (endpoint TEXT NOT NULL REFERENCES subscriptions(endpoint) ON DELETE CASCADE, event TEXT NOT NULL, PRIMARY KEY(endpoint, event))')
+    db.commit()
+    return db
+
+
+def validate_subscription(data):
+    if not isinstance(data, dict) or not isinstance(data.get('keys'), dict):
+        raise ValueError('Inscrição inválida')
+    endpoint = data.get('endpoint')
+    if not isinstance(endpoint, str) or len(endpoint) > 2048:
+        raise ValueError('Endereço inválido')
+    url = urlsplit(endpoint)
+    if (url.scheme != 'https' or url.netloc != 'fcm.googleapis.com' or
+            not url.path.startswith('/fcm/send/') or url.query or url.fragment):
+        raise ValueError('Serviço de notificações não suportado')
+    keys = data['keys']
+    for name, size in (('p256dh', 65), ('auth', 16)):
+        value = keys.get(name)
+        if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', value):
+            raise ValueError('Chave inválida')
+        try:
+            decoded = base64.urlsafe_b64decode(value + '=' * (-len(value) % 4))
+        except ValueError:
+            raise ValueError('Chave inválida') from None
+        if len(decoded) != size:
+            raise ValueError('Chave inválida')
+        if name == 'p256dh':
+            ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), decoded)
+    return {'endpoint': endpoint, 'keys': {'p256dh': keys['p256dh'], 'auth': keys['auth']}}
+
+
+def subscribe(store: Path, data):
+    data = validate_subscription(data)
+    with closing(database(store)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        if not db.execute('SELECT 1 FROM subscriptions WHERE endpoint=?', (data['endpoint'],)).fetchone() and db.execute('SELECT COUNT(*) FROM subscriptions').fetchone()[0] >= 10:
+            raise ValueError('Limite de dispositivos atingido')
+        db.execute('INSERT INTO subscriptions VALUES (?, ?) ON CONFLICT(endpoint) DO UPDATE SET value=excluded.value', (data['endpoint'], json.dumps(data)))
+
+
+def unsubscribe(store: Path, endpoint):
+    if not isinstance(endpoint, str) or len(endpoint) > 2048:
+        raise ValueError('Endereço inválido')
+    with closing(database(store)) as db, db:
+        db.execute('DELETE FROM subscriptions WHERE endpoint = ?', (endpoint,))
+
+
+def notify_pending(store: Path, access):
+    with access.connect() as db:
+        events = [('send:' + row[0], 'Há um envio aguardando aprovação.') for row in db.execute("SELECT id FROM send_requests WHERE status='pending' LIMIT 100")]
+        events += [('access:' + row[0], 'Há uma solicitação de acesso pendente.') for row in db.execute("SELECT id FROM access_requests WHERE status='pending' LIMIT 100")]
+        events += [('blocked:' + str(row[0]), 'Um agente foi pausado ou bloqueado.') for row in db.execute("SELECT id FROM audit_events WHERE action IN ('agent.panic', 'agent.pause', 'agent.revoke') AND occurred_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day') ORDER BY id DESC LIMIT 100")]
+    with closing(database(store)) as db:
+        subscriptions = db.execute('SELECT endpoint, value FROM subscriptions').fetchall()
+        for endpoint, value in subscriptions:
+            for event, body in events:
+                if db.execute('SELECT 1 FROM delivered WHERE endpoint=? AND event=?', (endpoint, event)).fetchone():
+                    continue
+                try:
+                    webpush(json.loads(value), json.dumps({'body': body}), vapid_private_key=str(store / 'push-vapid.pem'), vapid_claims={'sub': 'https://localhost'}, timeout=10, ttl=3600)
+                except WebPushException as exc:
+                    if exc.response is not None and exc.response.status_code in (404, 410):
+                        db.execute('DELETE FROM subscriptions WHERE endpoint=?', (endpoint,))
+                        db.commit()
+                    break
+                except (OSError, ValueError, RequestException):
+                    break
+                db.execute('INSERT OR IGNORE INTO delivered VALUES (?, ?)', (endpoint, event))
+                db.commit()
+
+
+async def worker(store: Path, access):
+    while True:
+        with suppress(sqlite3.Error, OSError):
+            await asyncio.to_thread(notify_pending, store, access)
+        await asyncio.sleep(10)

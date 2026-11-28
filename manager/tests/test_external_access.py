@@ -53,5 +53,5 @@ def test_real_login_uses_secure_cookie(monkeypatch, tmp_path):
         assert client.post('/logout', headers={'origin': 'https://attacker.example'}).status_code == 403
         _, token = module.agent_store().create_agent('Synthetic')
         result = client.post('/mcp', headers={'authorization': 'Bearer ' + token, 'accept': 'application/json, text/event-stream', 'origin': origin}, json={'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26', 'capabilities': {}, 'clientInfo': {'name': 'test', 'version': '1'}}})
-        assert result.status_code == 200
-        assert result.json()['result']['serverInfo']['name'] == 'WhatsApp Manager'
+        assert result.status_code == 404
+        assert client.get('/mcp/anything').status_code == 404
