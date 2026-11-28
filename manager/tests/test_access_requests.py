@@ -399,10 +399,10 @@ async def test_parallel_auto_sends_respect_hourly_cap_and_pause(tmp_path, monkey
 def test_attachments_follow_the_auto_media_setting(tmp_path):
     store = make_store(tmp_path)
     agent, _ = store.create_agent('Agente')
-    # padrão: anexo sai sem aprovação individual quando a conversa tem envio autorizado
-    assert access_requests.auto_block_reason(store, tmp_path / 'messages.db', agent, DM, '', 'audio') is None
-    access_requests.save_settings(store, {'auto_media': False})
+    # padrão: anexo exige aprovação (arquivo é um canal de vazamento); liberar é opção explícita
     assert 'anexos' in access_requests.auto_block_reason(store, tmp_path / 'messages.db', agent, DM, '', 'audio')
+    access_requests.save_settings(store, {'auto_media': True})
+    assert access_requests.auto_block_reason(store, tmp_path / 'messages.db', agent, DM, '', 'audio') is None
     # as demais regras continuam valendo para anexos (ex.: grupos)
     access_requests.save_settings(store, {'auto_media': True})
     assert 'grupos' in access_requests.auto_block_reason(store, tmp_path / 'messages.db', agent, GROUP, '', 'image')
@@ -454,7 +454,8 @@ async def test_pending_send_notification_sends_or_rejects(tmp_path, monkeypatch)
     assert statuses == {'s1': 'sent', 's2': 'rejected'}
     assert sent == [(DM, 'pode <b>enviar</b>')]
     titles = [title for title, _ in notifier.calls]
-    assert titles == ['Agente quer enviar para Giuseph'] * 2
+    # fila: uma notificação por vez, a primeira avisa quantas aguardam
+    assert titles == ['Agente quer enviar para Giuseph (+1 na fila)', 'Agente quer enviar para Giuseph']
     assert '&lt;b&gt;' in notifier.calls[0][1]  # texto do agente escapado na notificação
     with store.connect() as db:
         actors = {row[0] for row in db.execute("SELECT actor FROM audit_events WHERE action IN ('send.approve', 'send.reject')")}

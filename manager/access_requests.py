@@ -30,7 +30,7 @@ DEFAULTS = {
     # Regras do envio automático: fora delas, o envio fica pendente de aprovação humana.
     'auto_max_chars': 500, 'auto_max_per_hour': 5, 'auto_block_links': True, 'auto_block_groups': True, 'auto_suspicious_hours': 24,
     # Anexos também saem sem aprovação individual quando a conversa tem envio autorizado (send_auto).
-    'auto_media': True,
+    'auto_media': False,
     # Uma notificação por agente, atualizada no lugar, com o botão de pânico.
     'notify_activity': True,
     # Uma notificação por envio pendente, com os botões Enviar / Recusar.
@@ -378,15 +378,17 @@ async def worker(store, messages_db: Path, notifier=None, interval: float = 2.0)
                         if claimed:
                             tasks[row['id']] = asyncio.create_task(_notify(store, notifier, row, settings))
                 activity.tick(settings['notify_activity'] and notifier.available())
-                # envios pendentes: uma notificação por envio, com Enviar / Recusar
+                # envios pendentes: fila com UMA notificação Enviar / Recusar por vez (a mais antiga),
+                # para não inundar a tela; ao responder ou fechar, aparece a próxima.
                 sends = pending_sends(store, messages_db)
                 for request_id in [key for key, task in send_tasks.items() if task.done() or key not in sends]:
                     send_tasks.pop(request_id).cancel()
-                if settings['notify_desktop'] and settings['notify_sends'] and hasattr(notifier, 'decide_send') and notifier.available():
-                    for request_id, row in sends.items():
-                        if request_id not in notified_sends:
-                            notified_sends.add(request_id)  # uma vez por processo; reinício notifica de novo
-                            send_tasks[request_id] = asyncio.create_task(_notify_send(store, messages_db, notifier, row, settings))
+                if not send_tasks and settings['notify_desktop'] and settings['notify_sends'] and hasattr(notifier, 'decide_send') and notifier.available():
+                    queue = [row for request_id, row in sends.items() if request_id not in notified_sends]
+                    if queue:
+                        row = dict(queue[0], queued=len(queue) - 1)
+                        notified_sends.add(row['id'])  # uma vez por processo; reinício notifica de novo
+                        send_tasks[row['id']] = asyncio.create_task(_notify_send(store, messages_db, notifier, row, settings))
             await asyncio.sleep(interval)
     finally:
         for task in [*tasks.values(), *send_tasks.values()]:
@@ -491,7 +493,7 @@ def pending_sends(store, messages_db: Path) -> dict[str, dict]:
 def send_notification_text(row: dict) -> tuple[str, str]:
     """Mostra o que será enviado e para quem; texto do agente escapado e truncado (a notificação aceita marcação)."""
     chat = row['chat_name'] or row['chat_jid']
-    title = f"{row['agent_name']} quer enviar para {chat}"[:120]
+    title = f"{row['agent_name']} quer enviar para {chat}"[:100] + (f" (+{row['queued']} na fila)" if row.get('queued') else '')
     lines = [f"Para: {html.escape(chat)} ({html.escape(row['chat_jid'])})"]
     text = ' '.join(row['body'].split())
     lines.append(f'Mensagem: «{html.escape(text[:300])}{"…" if len(text) > 300 else ""}»' if text else 'Mensagem: (sem texto)')
