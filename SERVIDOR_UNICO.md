@@ -33,22 +33,25 @@ WhatsApp → **Dispositivos conectados** → remova o aparelho que corresponde a
 
 ## 4. Usar o MCP a partir deste computador
 
-O servidor não expõe `/mcp` na internet (só em loopback). Daqui, use um túnel SSH, que o painel aceita porque o `Host` continua `127.0.0.1:18765`:
+O servidor não expõe `/mcp` na internet (só em loopback). Daqui, um **túnel SSH** leva a porta local 18765 até o painel do servidor; o painel aceita porque o `Host` continua `127.0.0.1:18765`.
+
+Configuração feita neste computador (usuário, sem root):
+
+1. **Chave exclusiva do túnel**, que não abre terminal nem roda comandos, só encaminha essa porta. No servidor, em `~/.ssh/authorized_keys`:
+   `command="/bin/false",restrict,port-forwarding,permitopen="127.0.0.1:18765" ssh-ed25519 ... whatsapp-mcp-tunnel`
+   (`ssh-keygen -t ed25519 -f ~/.ssh/whatsapp_tunnel -N ""`; a opção `restrict` sozinha ainda deixa rodar comandos, por isso o `command=`).
+2. **Serviço** `~/.config/systemd/user/whatsapp-mcp-tunnel.service`: `ssh -N -L 127.0.0.1:18765:127.0.0.1:18765 -i ~/.ssh/whatsapp_tunnel -o IdentitiesOnly=yes -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 <servidor>`, com `Restart=always`; `systemctl --user enable --now whatsapp-mcp-tunnel`.
+3. **Agente "Claude Code" criado no servidor** (o token do agente local não existe lá), com permissões só na conversa do próprio dono. O token fica em `~/.config/whatsapp-mcp-manager/claude-code-token` (0600), lido pelo `claude-headers.sh` registrado no `claude mcp` como `whatsapp-manager` (`http://127.0.0.1:18765/mcp`).
+
+Depois de mudar o token ou subir o túnel, rode `/mcp` no Claude Code para reconectar. Para outras conversas, conceda no painel (Agentes) ou use `request_access`.
+
+Para criar outro agente ou trocar o token:
 
 ```sh
-ssh -N -L 18765:127.0.0.1:18765 <servidor>        # deixe aberto, ou use o serviço abaixo
+ssh <servidor> 'cd ~/whatsapp-mcp-manager && docker compose -p whatsapp-mcp-manager -f compose.server.yaml exec -T whatsapp-manager sh -c "cd /app/whatsapp-mcp-server && .venv/bin/python ../manager/manage.py create \"Nome\""'
 ```
 
-Crie o agente deste computador **no servidor** (o token do agente local não existe lá) e libere só o que precisa:
-
-```sh
-ssh <servidor> 'cd ~/whatsapp-mcp-manager && docker compose -p whatsapp-mcp-manager -f compose.server.yaml exec -T whatsapp-manager sh -c "cd /app/whatsapp-mcp-server && .venv/bin/python ../manager/manage.py create \"Claude Code\""'
-# o token aparece UMA vez: grave em ~/.config/whatsapp-mcp-manager/claude-code-token (chmod 600)
-```
-
-As permissões por conversa se concedem no painel (Agentes) ou pelo pedido de acesso (`request_access`). O `claude mcp` já está registrado como `whatsapp-manager` em `http://127.0.0.1:18765/mcp` com `headersHelper`; só o token muda. Depois reinicie a sessão do Claude Code.
-
-Para o túnel subir sozinho, prefira **chave SSH** a senha: `ssh-keygen -t ed25519`, `ssh-copy-id <servidor>`, e um serviço de usuário com `ssh -N -L 18765:127.0.0.1:18765 -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes <servidor>` e `Restart=always`. Fora de casa, use o endereço do servidor na rede privada (Tailscale).
+O token aparece **uma vez**: grave num arquivo 0600. Fora de casa, troque o endereço do servidor no serviço pelo da rede privada (Tailscale).
 
 ## 5. Dia a dia
 
@@ -64,7 +67,10 @@ O servidor foi pareado do zero e já sincronizou o histórico (diferença de ~1 
 ## 7. Voltar atrás
 
 ```sh
+systemctl --user disable --now whatsapp-mcp-tunnel.service     # solta a porta 18765
 systemctl --user enable --now whatsapp-mcp-bridge.service whatsapp-mcp-manager.service
 ```
+
+O token antigo do agente local ficou em `~/.config/whatsapp-mcp-manager/claude-code-token.local-old`; restaure-o para usar o painel local de novo.
 
 Se o aparelho antigo foi removido no celular (passo 3), será preciso vincular de novo por QR Code.
