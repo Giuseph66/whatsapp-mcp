@@ -54,3 +54,6 @@ build/
 htmlcov/
 /store
 *playwright*
+# Server deploy: tunnel identifiers stay on the server only; deploy marker is local state
+manager/docker/cloudflared.yml
+DEPLOY_COMMIT

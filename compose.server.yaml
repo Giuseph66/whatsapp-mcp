@@ -1,0 +1,42 @@
+services:
+  whatsapp-manager:
+    build:
+      context: .
+      dockerfile: manager/docker/Dockerfile
+    entrypoint: ["/bin/sh", "/app/manager/docker/server-entrypoint.sh"]
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 100s
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MANAGER_PORT: "18765"
+      MANAGER_EXTERNAL_ORIGIN: "https://whatsapp.neurelix.com.br"
+      MANAGER_PASSWORD: ${MANAGER_PASSWORD:?Defina MANAGER_PASSWORD no arquivo privado .env}
+      WEBHOOK_ENABLED: "false"
+    volumes:
+      - whatsapp-store:/app/whatsapp-bridge/store
+      - whatsapp-outbox:/home/manager/.local/share/whatsapp-mcp/outbox
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:18765/api/health', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.2
+    user: "1000:1000"
+    network_mode: host
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    command: ["tunnel", "--no-autoupdate", "--config", "/etc/cloudflared/config.yml", "run"]
+    volumes:
+      - ./manager/docker/cloudflared.yml:/etc/cloudflared/config.yml:ro
+      - ${HOME}/.config/whatsapp-mcp-manager-cloudflare/credentials.json:/etc/cloudflared/credentials.json:ro
+    depends_on:
+      whatsapp-manager:
+        condition: service_healthy
+volumes:
+  whatsapp-store:
+  whatsapp-outbox:
