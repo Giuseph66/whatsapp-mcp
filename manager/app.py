@@ -31,6 +31,7 @@ import access_requests
 import push
 import personality
 import assistant
+import schedules
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.middleware import Middleware
@@ -72,7 +73,7 @@ async def page(request: Request) -> Response:
 
 async def static(request: Request) -> Response:
     name = request.path_params['name']
-    if name not in ('app.css', 'app.js', 'drawer.css', 'drawer.js', 'login.css', 'login.js', 'media.js', 'theme.js', 'catalog.js', 'access.js', 'overview.js', 'views.css', 'views.js', 'pwa.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'favicon-32.png', 'badge-96.png', 'personality.js', 'takeover.js'):
+    if name not in ('app.css', 'app.js', 'drawer.css', 'drawer.js', 'login.css', 'login.js', 'media.js', 'theme.js', 'catalog.js', 'access.js', 'overview.js', 'views.css', 'views.js', 'pwa.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'favicon-32.png', 'badge-96.png', 'personality.js', 'takeover.js', 'schedules.js'):
         return Response(status_code=404)
     return FileResponse(STATIC / name, media_type='application/manifest+json' if name.endswith('.webmanifest') else None)
 
@@ -121,6 +122,40 @@ async def assistant_chat_endpoint(request: Request) -> Response:
         return JSONResponse({'takeover': takeover})
     except (ValueError, AttributeError, json.JSONDecodeError) as error:
         return JSONResponse({'error': str(error) or 'Dados inválidos'}, status_code=400)
+
+
+async def schedules_endpoint(request: Request) -> Response:
+    """Envios programados criados pelo dono (enviam direto, como o envio manual)."""
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    store = agent_store()
+    if request.method == 'GET':
+        return JSONResponse({'schedules': await asyncio.to_thread(schedules.list_all, store, STORE / 'messages.db'), 'recurrences': schedules.RECURRENCES})
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    try:
+        if int(request.headers.get('content-length', '0')) > 12000:
+            raise ValueError('Dados inválidos')
+        data = await request.json()
+        created = await asyncio.to_thread(schedules.create, store, STORE / 'messages.db', data.get('chat_jid'), data.get('message'), data.get('first_run_at'),
+                                          data.get('recurrence', 'once'), data.get('tz_offset', 0), data.get('end_after'))
+        return JSONResponse({'schedule': created})
+    except (ValueError, AttributeError, json.JSONDecodeError) as error:
+        return JSONResponse({'error': str(error) or 'Dados inválidos'}, status_code=400)
+
+
+async def schedule_action(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    schedule_id, action = request.path_params['schedule_id'], request.path_params['action']
+    try:
+        if action == 'run':
+            return JSONResponse({'status': await schedules.send_now(agent_store(), STORE / 'messages.db', schedule_id, lambda *args: send_via_bridge(*args))})
+        return JSONResponse({'schedule': schedules.set_status(agent_store(), schedule_id, action)})
+    except ValueError as error:
+        return JSONResponse({'error': str(error)}, status_code=400)
 
 
 def _runner_token(request: Request) -> bool:
@@ -818,6 +853,7 @@ async def lifespan(application):
     access_task = asyncio.create_task(access_requests.worker(agent_store(), STORE / 'messages.db'))
     push_task = asyncio.create_task(push.worker(STORE, agent_store()))
     assistant_task = asyncio.create_task(assistant.worker(agent_store(), STORE / 'messages.db'))
+    schedule_task = asyncio.create_task(schedules.worker(agent_store(), STORE / 'messages.db'))
     try:
         async with http_mcp.session_manager.run():
             yield
@@ -826,6 +862,7 @@ async def lifespan(application):
         access_task.cancel()
         push_task.cancel()
         assistant_task.cancel()
+        schedule_task.cancel()
         with suppress(asyncio.CancelledError):
             await task
         with suppress(asyncio.CancelledError):
@@ -834,6 +871,8 @@ async def lifespan(application):
             await push_task
         with suppress(asyncio.CancelledError):
             await assistant_task
+        with suppress(asyncio.CancelledError):
+            await schedule_task
 
 
 def catalog() -> Catalog:
@@ -962,7 +1001,7 @@ http_mcp = secure_mcp.create_http_mcp()
 http_mcp_app = http_mcp.streamable_http_app()
 
 app = Starlette(
-    routes=[Route('/api/push', push_settings, methods=['GET', 'POST', 'DELETE']), Route('/api/personality', personality_endpoint, methods=['GET', 'POST']), Route('/api/assistant', assistant_endpoint, methods=['GET', 'POST']), Route('/api/assistant/chat', assistant_chat_endpoint, methods=['GET', 'POST']), Route('/api/assistant/jobs/claim', assistant_job_claim, methods=['POST']), Route('/api/assistant/jobs/{job_id}/finish', assistant_job_finish, methods=['POST']), Route('/sw.js', service_worker), Route('/', page), Route('/chats', page), Route('/agents', page), Route('/activity', page), Route('/approvals', page), Route('/settings', page), Route('/transcriptions', page), Route('/contacts', page), Route('/groups', page), Route('/projects', page), Route('/login', login, methods=['POST']), Route('/logout', logout, methods=['POST']), Route('/api/status', status), Route('/api/health', health), Route('/api/me', me), Route('/api/password', change_password, methods=['POST']), Route('/api/media', make_media_endpoint(MediaService(STORE), authenticated)), Route('/api/chats', chats), Route('/api/chats/export', export_chat), Route('/api/activity', activity), Route('/api/contacts', contacts_endpoint, methods=['GET', 'POST']), Route('/api/projects', projects_endpoint, methods=['GET', 'POST']), Route('/api/projects/{project_id}/{action}', project_action, methods=['POST']), Route('/api/transcriptions', transcription_endpoint, methods=['GET', 'POST']), Route('/api/models', models_endpoint, methods=['GET', 'POST']), Route('/api/transcriptions/list', transcription_list), Route('/api/approvals', approvals), Route('/api/access-requests', access_requests_endpoint), Route('/api/access-requests/settings', access_settings_endpoint, methods=['POST']), Route('/api/access-requests/{request_id}/{action}', access_request_action, methods=['POST']), Route('/api/approvals/{request_id}/attachment', approval_attachment), Route('/api/approvals/{request_id}/{action}', approval_action, methods=['POST']), Route('/api/messages/send', manual_send, methods=['POST']), Route('/api/attachments/send', manual_attachment, methods=['POST']), Route('/api/agents', agents, methods=['GET', 'POST']), Route('/api/agents/{agent_id}/{action}', agent_action, methods=['POST']), Route('/api/messages', messages), Route('/api/qr', qr), Route('/api/reconnect', reconnect, methods=['POST']), Route('/static/{name}', static), Mount('/', app=http_mcp_app)],
+    routes=[Route('/api/push', push_settings, methods=['GET', 'POST', 'DELETE']), Route('/api/personality', personality_endpoint, methods=['GET', 'POST']), Route('/api/assistant', assistant_endpoint, methods=['GET', 'POST']), Route('/api/assistant/chat', assistant_chat_endpoint, methods=['GET', 'POST']), Route('/api/assistant/jobs/claim', assistant_job_claim, methods=['POST']), Route('/api/assistant/jobs/{job_id}/finish', assistant_job_finish, methods=['POST']), Route('/sw.js', service_worker), Route('/', page), Route('/chats', page), Route('/agents', page), Route('/activity', page), Route('/approvals', page), Route('/schedules', page), Route('/api/schedules', schedules_endpoint, methods=['GET', 'POST']), Route('/api/schedules/{schedule_id}/{action}', schedule_action, methods=['POST']), Route('/settings', page), Route('/transcriptions', page), Route('/contacts', page), Route('/groups', page), Route('/projects', page), Route('/login', login, methods=['POST']), Route('/logout', logout, methods=['POST']), Route('/api/status', status), Route('/api/health', health), Route('/api/me', me), Route('/api/password', change_password, methods=['POST']), Route('/api/media', make_media_endpoint(MediaService(STORE), authenticated)), Route('/api/chats', chats), Route('/api/chats/export', export_chat), Route('/api/activity', activity), Route('/api/contacts', contacts_endpoint, methods=['GET', 'POST']), Route('/api/projects', projects_endpoint, methods=['GET', 'POST']), Route('/api/projects/{project_id}/{action}', project_action, methods=['POST']), Route('/api/transcriptions', transcription_endpoint, methods=['GET', 'POST']), Route('/api/models', models_endpoint, methods=['GET', 'POST']), Route('/api/transcriptions/list', transcription_list), Route('/api/approvals', approvals), Route('/api/access-requests', access_requests_endpoint), Route('/api/access-requests/settings', access_settings_endpoint, methods=['POST']), Route('/api/access-requests/{request_id}/{action}', access_request_action, methods=['POST']), Route('/api/approvals/{request_id}/attachment', approval_attachment), Route('/api/approvals/{request_id}/{action}', approval_action, methods=['POST']), Route('/api/messages/send', manual_send, methods=['POST']), Route('/api/attachments/send', manual_attachment, methods=['POST']), Route('/api/agents', agents, methods=['GET', 'POST']), Route('/api/agents/{agent_id}/{action}', agent_action, methods=['POST']), Route('/api/messages', messages), Route('/api/qr', qr), Route('/api/reconnect', reconnect, methods=['POST']), Route('/static/{name}', static), Mount('/', app=http_mcp_app)],
     middleware=[Middleware(BaseHTTPMiddleware, dispatch=protect)],
     lifespan=lifespan,
 )

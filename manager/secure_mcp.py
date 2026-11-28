@@ -26,6 +26,7 @@ import access_requests
 import injection
 import personality
 import assistant
+import schedules
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = Path(os.environ.get('MANAGER_DATA_DIR', ROOT / 'whatsapp-bridge' / 'store'))
@@ -427,6 +428,44 @@ class SecureService:
         await assistant.notify_owner(self.access, self.messages.parent, takeover, contact, 'Devolvi a conversa para você. ' + str(summary or '')[:400], dict(assistant.get_settings(self.access), notify_push=False))
         return {'status': 'ok', 'message': 'Conversa devolvida ao dono; não responda mais nela.'}
 
+    def _schedule_call(self, tool: str, chat_jid: str | None, fn):
+        started = time.monotonic()
+        agent = self.access.authenticate(self.token)
+        status = 'error'
+        try:
+            if not agent:
+                status = 'denied'
+                raise PermissionError('Acesso não autorizado')
+            result = fn(agent)
+            status = 'success'
+            return result
+        except PermissionError:
+            status = 'denied'
+            raise
+        finally:
+            with self.access.connect() as db:
+                db.execute('INSERT INTO mcp_calls (request_id, agent_id, tool, chat_jid, duration_ms, status) VALUES (?, ?, ?, ?, ?, ?)', (str(uuid.uuid4()), agent, tool, chat_jid if isinstance(chat_jid, str) and len(chat_jid) <= 120 else None, int((time.monotonic() - started) * 1000), status))
+
+    def schedule_message(self, chat_jid: str, message: str, send_at: str, recurrence: str = 'once', end_after: int | None = None) -> dict:
+        def create(agent):
+            moment = schedules.parse_time(send_at)
+            offset = int((datetime.fromisoformat(send_at.replace('Z', '+00:00')).utcoffset() or timedelta()).total_seconds() // 60)
+            created = schedules.create(self.access, self.messages, chat_jid, message, moment.isoformat(), recurrence, offset, end_after, agent_id=agent)
+            return {k: created[k] for k in ('id', 'chat_jid', 'recurrence', 'next_run_at', 'status')} | {'message': 'Programado. Envios seguem suas permissões nesta conversa (com envio autorizado saem sozinhos; senão aguardam aprovação).'}
+        return self._schedule_call('schedule_message', chat_jid, create)
+
+    def list_scheduled_messages(self) -> list[dict]:
+        return self._schedule_call('list_scheduled_messages', None, lambda agent: [
+            {k: row[k] for k in ('id', 'chat_jid', 'body', 'recurrence', 'next_run_at', 'status', 'run_count', 'last_status')} for row in schedules.list_all(self.access, self.messages, agent_id=agent)])
+
+    def cancel_scheduled_message(self, schedule_id: str) -> dict:
+        def cancel(agent):
+            if not isinstance(schedule_id, str) or len(schedule_id) > 64:
+                raise ValueError('Identificador inválido')
+            schedules.set_status(self.access, schedule_id, 'delete', agent_id=agent)
+            return {'status': 'cancelado'}
+        return self._schedule_call('cancel_scheduled_message', None, cancel)
+
     def personality(self) -> dict:
         started = time.monotonic()
         agent = self.access.authenticate(self.token)
@@ -733,6 +772,29 @@ async def request_access(chat: str, scope: str, reason: str = '', wait_seconds: 
 
 
 @mcp.tool()
+def schedule_message(chat_jid: str, message: str, send_at: str, recurrence: str = 'once', end_after: int | None = None) -> dict:
+    """Programa uma mensagem de texto para uma conversa em que você pode enviar (send_text).
+
+    send_at: ISO 8601 com fuso, ex. 2026-11-28T15:30:00-04:00 (a recorrência usa esse fuso).
+    recurrence: once (padrão), daily, weekdays (seg a sex), weekly ou monthly.
+    end_after: opcional, número máximo de envios.
+    """
+    return current_service().schedule_message(chat_jid, message, send_at, recurrence, end_after)
+
+
+@mcp.tool()
+def list_scheduled_messages() -> list[dict]:
+    """Lista os envios programados criados por você."""
+    return current_service().list_scheduled_messages()
+
+
+@mcp.tool()
+def cancel_scheduled_message(schedule_id: str) -> dict:
+    """Cancela (exclui) um envio programado criado por você."""
+    return current_service().cancel_scheduled_message(schedule_id)
+
+
+@mcp.tool()
 async def notify_owner(chat_jid: str, message: str) -> dict:
     """Avisa o dono (celular e WhatsApp dele) que você precisa de uma decisão nesta conversa. Só para o assistente que assumiu a conversa."""
     return await current_service().notify_owner(chat_jid, message)
@@ -775,7 +837,7 @@ def list_messages(chat_jid: str, after: str | None = None, before: str | None = 
 
 def create_http_mcp() -> FastMCP:
     server = FastMCP('WhatsApp Manager', instructions=INSTRUCTIONS, stateless_http=True, json_response=True, streamable_http_path='/mcp')
-    for tool in (view_media, list_projects, get_unread_messages, get_connection_status, get_chat, search_messages, get_conversation_by_date_range, get_message_context, list_contacts, search_contacts, list_groups, get_project_conversations, get_client_context, list_chats, list_messages, download_media, transcribe_audio, get_audio_transcription, search_transcriptions, send_message, send_file, send_audio_message, send_image, send_document, send_video, request_access, get_access_request, get_personality, notify_owner, end_takeover):
+    for tool in (view_media, list_projects, get_unread_messages, get_connection_status, get_chat, search_messages, get_conversation_by_date_range, get_message_context, list_contacts, search_contacts, list_groups, get_project_conversations, get_client_context, list_chats, list_messages, download_media, transcribe_audio, get_audio_transcription, search_transcriptions, send_message, send_file, send_audio_message, send_image, send_document, send_video, request_access, get_access_request, get_personality, notify_owner, end_takeover, schedule_message, list_scheduled_messages, cancel_scheduled_message):
         server.add_tool(tool)
     return server
 
