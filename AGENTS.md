@@ -102,6 +102,8 @@ For PR creation, hosted review, CI, and merge readiness, use the installed `baby
 | `WHATSAPP_TRANSCRIPTION_MODEL` | unset | Required model ID for the HTTP provider (e.g. `parakeet`) |
 | `WHATSAPP_TRANSCRIPTION_LANGUAGE` | `auto` | HTTP provider language; `auto` omits the language field |
 | `WHATSAPP_TRANSCRIPTION_API_KEY` | unset | Optional bearer token for the HTTP provider |
+| `ANTHROPIC_API_KEY` | unset | Manager assistant ("agent takes over a chat") Claude key, used only when no key is saved in Settings → Assistente |
+| `OPENAI_API_KEY` | unset | Same, for the OpenAI-compatible assistant provider |
 
 When adding a new env var: document it here, in `README.md`, and in `.env.example`.
 

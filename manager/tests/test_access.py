@@ -35,7 +35,7 @@ def test_default_deny_grant_and_revoke(tmp_path):
     assert store.authenticate(token) is None
     assert not store.allowed(agent, 'read_messages', chat)
     with sqlite3.connect(path) as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 14
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 15
         assert token not in str(db.execute('SELECT * FROM agents').fetchall())
         assert token not in str(db.execute('SELECT * FROM audit_events').fetchall())
         assert replacement not in str(db.execute('SELECT * FROM audit_events').fetchall())

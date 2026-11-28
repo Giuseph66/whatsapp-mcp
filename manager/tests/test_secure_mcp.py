@@ -54,7 +54,7 @@ async def test_stdio_protocol(tmp_path):
     async with stdio_client(parameters) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
-            assert {tool.name for tool in (await session.list_tools()).tools} == {'list_chats', 'list_messages', 'send_message', 'download_media', 'send_file', 'send_audio_message', 'send_image', 'send_document', 'send_video', 'transcribe_audio', 'get_audio_transcription', 'search_transcriptions', 'get_project_conversations', 'get_client_context', 'list_contacts', 'search_contacts', 'list_groups', 'get_connection_status', 'get_chat', 'search_messages', 'get_conversation_by_date_range', 'get_message_context', 'get_unread_messages', 'list_projects', 'view_media', 'request_access', 'get_access_request'}
+            assert {tool.name for tool in (await session.list_tools()).tools} == {'list_chats', 'list_messages', 'send_message', 'download_media', 'send_file', 'send_audio_message', 'send_image', 'send_document', 'send_video', 'transcribe_audio', 'get_audio_transcription', 'search_transcriptions', 'get_project_conversations', 'get_client_context', 'list_contacts', 'search_contacts', 'list_groups', 'get_connection_status', 'get_chat', 'search_messages', 'get_conversation_by_date_range', 'get_message_context', 'get_unread_messages', 'list_projects', 'view_media', 'request_access', 'get_access_request', 'get_personality'}
             response = await session.call_tool('list_messages', {'chat_jid': chat})
             assert not response.isError
             assert response.structuredContent['result'][0]['content'] == 'teste'

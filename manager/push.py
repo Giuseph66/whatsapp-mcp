@@ -121,6 +121,26 @@ def notify_pending(store: Path, access):
 TAG = 'whatsapp-mcp-manager'
 
 
+def send_now(store: Path, body: str, tag: str = 'whatsapp-mcp-assistant', url: str = '/chats') -> int:
+    """Push imediato para todos os dispositivos inscritos; devolve quantos receberam.
+    Mesma tag sempre: a notificação nova substitui a anterior no celular."""
+    if not (store / 'push-vapid.pem').exists():
+        return 0
+    delivered = 0
+    with closing(database(store)) as db:
+        for endpoint, value in db.execute('SELECT endpoint, value FROM subscriptions').fetchall():
+            try:
+                webpush(json.loads(value), json.dumps({'body': body[:200], 'tag': tag, 'url': url}), vapid_private_key=str(store / 'push-vapid.pem'), vapid_claims={'sub': 'https://localhost'}, timeout=10, ttl=3600)
+                delivered += 1
+            except WebPushException as exc:
+                if exc.response is not None and exc.response.status_code in (404, 410):
+                    db.execute('DELETE FROM subscriptions WHERE endpoint=?', (endpoint,))
+                    db.commit()
+            except (OSError, ValueError, RequestException):
+                continue
+    return delivered
+
+
 def _count(n: int, one: str, many: str) -> str:
     return f'{n} {one if n == 1 else many}'
 

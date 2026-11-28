@@ -14,6 +14,8 @@ services:
       MANAGER_EXTERNAL_ORIGIN: "https://whatsapp.neurelix.com.br"
       MANAGER_PASSWORD: ${MANAGER_PASSWORD:?Defina MANAGER_PASSWORD no arquivo privado .env}
       WEBHOOK_ENABLED: "false"
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     volumes:
       - whatsapp-store:/app/whatsapp-bridge/store
       - whatsapp-outbox:/home/manager/.local/share/whatsapp-mcp/outbox

@@ -376,6 +376,7 @@
       if (me && !(chosen && isSelf(chat.jid))) menuItem('user', 'Abrir minha conversa', openSelf, 'Mensagens para você mesmo');
       menuItem('link', 'Associar a um projeto', () => { location.href = '/projects'; });
       menuItem('agent', 'Acesso de agentes', () => { location.href = '/agents'; }, 'Quais agentes leem ou pedem envio aqui');
+      document.dispatchEvent(new CustomEvent('conversation-menu', {detail: {chat: chosen ? chat : null, addItem: menuItem}})); // outros módulos (takeover.js) acrescentam itens
       const desktop = window.matchMedia('(min-width: 651px)').matches;
       menu.classList.toggle('as-popover', desktop);
       if (desktop) { const r = more.getBoundingClientRect(); menu.style.top = (r.bottom + 6) + 'px'; menu.style.right = Math.max(8, innerWidth - r.right) + 'px'; }
