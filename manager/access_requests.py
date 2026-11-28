@@ -28,7 +28,7 @@ LABELS = {
 DEFAULTS = {
     'notify_desktop': True, 'urgency': 'critical', 'auto_send': True, 'expire_minutes': 30, 'cooldown_minutes': 10, 'max_pending': 5,
     # Regras do envio automático: fora delas, o envio fica pendente de aprovação humana.
-    'auto_max_chars': 500, 'auto_max_per_hour': 5, 'auto_block_links': True, 'auto_block_groups': True, 'auto_suspicious_hours': 24,
+    'auto_max_chars': 500, 'auto_max_per_hour': 0, 'auto_block_links': True, 'auto_block_groups': True, 'auto_suspicious_hours': 24,
     # Anexos também saem sem aprovação individual quando a conversa tem envio autorizado (send_auto).
     'auto_media': False,
     # Uma notificação por agente, atualizada no lugar, com o botão de pânico.
@@ -317,7 +317,7 @@ def auto_block_reason(store, messages_db: Path, agent_id: str, chat_jid: str, bo
         return 'mensagens com link exigem aprovação'
     with store.connect() as db:
         recent = db.execute("SELECT COUNT(*) FROM send_requests WHERE agent_id = ? AND chat_jid = ? AND status IN ('sending', 'sent', 'unknown') AND updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')", (agent_id, chat_jid)).fetchone()[0]
-    if recent >= settings['auto_max_per_hour']:
+    if settings['auto_max_per_hour'] and recent >= settings['auto_max_per_hour']:
         return f"limite de {settings['auto_max_per_hour']} envios automáticos por hora nesta conversa"
     if settings['auto_suspicious_hours']:
         flags = injection.chat_flags(messages_db, chat_jid, settings['auto_suspicious_hours'])

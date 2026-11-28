@@ -68,7 +68,7 @@
     const max = num('access-max', 'Máximo de pedidos pendentes por agente', 1, 50);
     form.append(el('h3', '', 'Regras do envio automático'), el('p', 'muted', 'Fora destas regras o envio fica aguardando aprovação. Anexos sempre exigem aprovação.'));
     const chars = num('access-chars', 'Tamanho máximo do texto (caracteres)', 1, 4096);
-    const perHour = num('access-hour', 'Máximo de envios automáticos por conversa por hora (0 desativa)', 0, 120);
+    const perHour = num('access-hour', 'Máximo de envios automáticos por conversa por hora (0 = sem limite)', 0, 120);
     const links = check(form, 'access-links', 'Mensagens com link exigem aprovação');
     const groups = check(form, 'access-groups', 'Nunca enviar automaticamente em grupos');
     const suspicious = num('access-suspicious', 'Bloquear após mensagem suspeita recebida nas últimas (horas, 0 desativa)', 0, 720);

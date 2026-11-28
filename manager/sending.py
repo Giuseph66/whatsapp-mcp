@@ -48,9 +48,9 @@ async def execute(store, request_id: str, action: str, sender: Sender, actor: st
                 if not db.execute('SELECT 1 FROM agents WHERE id = ? AND paused = 0', (agent,)).fetchone():
                     return 403, 'Agente pausado.'
                 row = db.execute("SELECT value FROM settings WHERE key = 'access.auto_max_per_hour'").fetchone()
-                limit = int(row[0]) if row and row[0].isdigit() else 5
+                limit = int(row[0]) if row and row[0].isdigit() else 0  # 0 = sem limite
                 recent = db.execute("SELECT COUNT(*) FROM send_requests WHERE agent_id = ? AND chat_jid = ? AND status IN ('sending', 'sent', 'unknown') AND updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')", (agent, jid)).fetchone()[0]
-                if recent >= limit:
+                if limit and recent >= limit:
                     return 429, f'limite de {limit} envios automáticos por hora nesta conversa'
         elif require_auto:
             return 403, 'Envio automático exige agente.'
