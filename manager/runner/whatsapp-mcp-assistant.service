@@ -1,0 +1,17 @@
+[Unit]
+Description=Executor do assistente WhatsApp MCP (Claude Code / Codex)
+After=network-online.target
+
+[Service]
+Type=simple
+# Ajuste o caminho do repositório se necessário. O token fica em ~/.config/whatsapp-mcp-assistant/token (0600).
+ExecStart=/usr/bin/python3 %h/whatsapp-mcp-manager/manager/runner/assistant_runner.py
+Environment=MANAGER_URL=http://127.0.0.1:18765
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

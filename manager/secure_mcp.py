@@ -25,6 +25,7 @@ import sending
 import access_requests
 import injection
 import personality
+import assistant
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = Path(os.environ.get('MANAGER_DATA_DIR', ROOT / 'whatsapp-bridge' / 'store'))
@@ -400,6 +401,32 @@ class SecureService:
             with self.access.connect() as db:
                 db.execute('INSERT INTO mcp_calls (request_id, agent_id, tool, chat_jid, duration_ms, status) VALUES (?, ?, ?, ?, ?, ?)', (str(uuid.uuid4()), agent, 'request_access', jid, int((time.monotonic() - started) * 1000), status))
 
+    def _takeover(self, chat_jid: str, tool: str):
+        """Só o agente que assumiu a conversa (assistente) usa as ferramentas de takeover, e só nela."""
+        agent = self.access.authenticate(self.token)
+        takeover = assistant.get_takeover(self.access, chat_jid) if agent and isinstance(chat_jid, str) and len(chat_jid) <= 120 else None
+        allowed = bool(takeover and takeover['agent_id'] == agent)
+        with self.access.connect() as db:
+            db.execute('INSERT INTO mcp_calls (request_id, agent_id, tool, chat_jid, duration_ms, status) VALUES (?, ?, ?, ?, 0, ?)', (str(uuid.uuid4()), agent, tool, chat_jid if allowed else None, 'success' if allowed else 'denied'))
+        if not allowed:
+            raise PermissionError('Acesso não autorizado: o assistente não está nesta conversa')
+        return takeover
+
+    async def notify_owner(self, chat_jid: str, message: str) -> dict:
+        takeover = self._takeover(chat_jid, 'notify_owner')
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError('Mensagem vazia')
+        contact = assistant.contact_name(self.messages, chat_jid)
+        result = await assistant.notify_owner(self.access, self.messages.parent, takeover, contact, message, assistant.get_settings(self.access))
+        return {'status': 'ok', 'message': result}
+
+    async def end_takeover(self, chat_jid: str, summary: str = '') -> dict:
+        takeover = self._takeover(chat_jid, 'end_takeover')
+        assistant.stop(self.access, chat_jid, actor='assistant')
+        contact = assistant.contact_name(self.messages, chat_jid)
+        await assistant.notify_owner(self.access, self.messages.parent, takeover, contact, 'Devolvi a conversa para você. ' + str(summary or '')[:400], dict(assistant.get_settings(self.access), notify_push=False))
+        return {'status': 'ok', 'message': 'Conversa devolvida ao dono; não responda mais nela.'}
+
     def personality(self) -> dict:
         started = time.monotonic()
         agent = self.access.authenticate(self.token)
@@ -706,6 +733,18 @@ async def request_access(chat: str, scope: str, reason: str = '', wait_seconds: 
 
 
 @mcp.tool()
+async def notify_owner(chat_jid: str, message: str) -> dict:
+    """Avisa o dono (celular e WhatsApp dele) que você precisa de uma decisão nesta conversa. Só para o assistente que assumiu a conversa."""
+    return await current_service().notify_owner(chat_jid, message)
+
+
+@mcp.tool()
+async def end_takeover(chat_jid: str, summary: str = '') -> dict:
+    """Devolve a conversa ao dono e encerra o atendimento automático. Só para o assistente que assumiu a conversa."""
+    return await current_service().end_takeover(chat_jid, summary)
+
+
+@mcp.tool()
 def get_personality() -> dict:
     """Guia de estilo do dono para escrever a contatos (tom, tamanho, gírias, orçamento, follow-up). Consulte antes de redigir mensagens."""
     return current_service().personality()
@@ -736,7 +775,7 @@ def list_messages(chat_jid: str, after: str | None = None, before: str | None = 
 
 def create_http_mcp() -> FastMCP:
     server = FastMCP('WhatsApp Manager', instructions=INSTRUCTIONS, stateless_http=True, json_response=True, streamable_http_path='/mcp')
-    for tool in (view_media, list_projects, get_unread_messages, get_connection_status, get_chat, search_messages, get_conversation_by_date_range, get_message_context, list_contacts, search_contacts, list_groups, get_project_conversations, get_client_context, list_chats, list_messages, download_media, transcribe_audio, get_audio_transcription, search_transcriptions, send_message, send_file, send_audio_message, send_image, send_document, send_video, request_access, get_access_request, get_personality):
+    for tool in (view_media, list_projects, get_unread_messages, get_connection_status, get_chat, search_messages, get_conversation_by_date_range, get_message_context, list_contacts, search_contacts, list_groups, get_project_conversations, get_client_context, list_chats, list_messages, download_media, transcribe_audio, get_audio_transcription, search_transcriptions, send_message, send_file, send_audio_message, send_image, send_document, send_video, request_access, get_access_request, get_personality, notify_owner, end_takeover):
         server.add_tool(tool)
     return server
 

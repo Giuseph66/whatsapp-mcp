@@ -40,7 +40,7 @@ class PrivateHTTPSProxy:
             return await self.application(scope, receive, send)
         if hosts[0] != self.host or (origins and origins[0] != self.origin):
             return await Response(status_code=403)(scope, receive, send)
-        if scope['path'] == '/mcp' or scope['path'].startswith('/mcp/'):
+        if scope['path'] == '/mcp' or scope['path'].startswith(('/mcp/', '/api/assistant/jobs')):  # MCP e executor do assistente: só local
             return await Response(status_code=404)(scope, receive, send)
         scope = dict(scope)
         scope['scheme'] = 'https'

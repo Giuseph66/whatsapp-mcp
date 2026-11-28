@@ -122,12 +122,13 @@
     if (!grid) return;
     const panel = el('section', 'settings-panel assistant-panel');
     panel.append(el('p', 'eyebrow', 'ATENDIMENTO AUTOMÁTICO'), el('h2', '', 'Assistente'),
-      el('p', 'muted', 'Modelo de IA usado quando você pede, no menu ⋮ de uma conversa, que o assistente assuma o atendimento. A chave fica só neste servidor e nunca é exibida de novo.'));
+      el('p', 'muted', 'Quem responde quando você pede, no menu ⋮ de uma conversa, que o assistente assuma o atendimento. Com Claude Code ou Codex, o executor do servidor usa o login desses CLIs e o agente só acessa as ferramentas MCP do painel.'));
     const form = el('form');
     const field = (labelText, input) => { const id = 'assistant-' + Math.random().toString(36).slice(2, 8); input.id = id; const l = el('label', '', labelText); l.htmlFor = id; form.append(l, input); return input; };
     const select = (options) => { const s = el('select'); for (const [v, t] of options) { const o = el('option', '', t); o.value = v; s.append(o); } return s; };
-    const provider = field('Provedor', select([['anthropic', 'Claude (Anthropic)'], ['openai', 'OpenAI / Codex (compatível)']]));
-    const model = field('Modelo', el('input')); model.placeholder = 'claude-opus-5-5';
+    const provider = field('Quem responde', select([['claude_cli', 'Claude Code (CLI no servidor)'], ['codex_cli', 'Codex (CLI no servidor)'], ['anthropic', 'API Anthropic (chave)'], ['openai', 'API compatível com OpenAI (chave)']]));
+    const runnerNote = el('p', 'muted'); form.append(runnerNote);
+    const model = field('Modelo (vazio = padrão do CLI)', el('input')); model.placeholder = 'claude-sonnet-5-5';
     const effort = field('Esforço de raciocínio (Claude)', select([['low', 'Baixo (mais rápido e barato)'], ['medium', 'Médio'], ['high', 'Alto']]));
     const key = field('Chave de API', el('input')); key.type = 'password'; key.autocomplete = 'off';
     const clear = el('label', 'access-check'); const clearBox = el('input'); clearBox.type = 'checkbox'; clearBox.id = 'assistant-clear'; clear.htmlFor = clearBox.id; clear.append(clearBox, document.createTextNode(' Remover a chave salva'));
@@ -145,11 +146,22 @@
     panel.append(form, el('h3', '', 'Conversas com o assistente'), active);
     grid.append(panel);
 
+    const apiOnly = [];
+    function syncProvider(seen) {
+      const cli = provider.value.endsWith('_cli');
+      for (const node of apiOnly) node.hidden = cli;
+      const when = seen && seen[provider.value];
+      runnerNote.textContent = !cli ? 'A chave fica só neste servidor e nunca é exibida de novo.'
+        : when ? 'Executor ' + (provider.value === 'claude_cli' ? 'Claude Code' : 'Codex') + ' ativo: visto em ' + new Date(when).toLocaleString('pt-BR') + '.'
+        : 'Executor ainda não se conectou. Ele roda no servidor (manager/runner/assistant_runner.py) com o login do CLI.';
+    }
+    let lastSeen = null;
     function fill(s) {
       provider.value = s.provider; model.value = s.model; effort.value = s.effort; base.value = s.base_url;
       debounce.value = s.debounce_seconds; history.value = s.history_messages; notifyPush.checked = s.notify_push; notifyWa.checked = s.notify_whatsapp;
       key.value = ''; clearBox.checked = false;
       key.placeholder = s.api_key_set ? 'Configurada (' + s.api_key_hint + ', ' + s.api_key_source + ') — deixe vazio para manter' : 'Cole a chave aqui';
+      lastSeen = s.runner_seen; syncProvider(lastSeen);
     }
     function list(items) {
       active.replaceChildren();
@@ -166,7 +178,8 @@
       try { const r = await fetch('/api/assistant'); if (!r.ok) throw Error(); const data = await r.json(); fill(data.settings); list(data.active); }
       catch (_) { feedback.textContent = 'Não foi possível carregar o assistente.'; }
     }
-    provider.addEventListener('change', () => { if (provider.value === 'anthropic' && !model.value) model.value = 'claude-opus-5-5'; });
+    for (const node of [effort, key, clear, base]) { apiOnly.push(node, form.querySelector('label[for="' + node.id + '"]') || node); }
+    provider.addEventListener('change', () => { if (provider.value === 'claude_cli' && !model.value) model.value = 'claude-sonnet-5-5'; syncProvider(lastSeen); });
     form.addEventListener('submit', async (event) => {
       event.preventDefault(); feedback.textContent = 'Salvando…';
       const body = {provider: provider.value, model: model.value, effort: effort.value, base_url: base.value.trim(), debounce_seconds: Number(debounce.value), history_messages: Number(history.value), notify_push: notifyPush.checked, notify_whatsapp: notifyWa.checked};

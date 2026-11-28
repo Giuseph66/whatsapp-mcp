@@ -101,7 +101,7 @@ async def assistant_chat_endpoint(request: Request) -> Response:
     store = agent_store()
     if request.method == 'GET':
         jid = request.query_params.get('chat_jid', '')
-        return JSONResponse({'takeover': assistant.get_takeover(store, jid) if len(jid) <= 120 else None, 'configured': assistant.get_settings(store)['api_key_set']})
+        return JSONResponse({'takeover': assistant.get_takeover(store, jid) if len(jid) <= 120 else None, 'configured': (lambda cfg: cfg['provider'] in assistant.CLI_RUNNERS or cfg['api_key_set'])(assistant.get_settings(store))})
     if request.headers.get('origin') != ORIGIN:
         return JSONResponse({'error': 'Origem inválida'}, status_code=403)
     try:
@@ -121,6 +121,45 @@ async def assistant_chat_endpoint(request: Request) -> Response:
         return JSONResponse({'takeover': takeover})
     except (ValueError, AttributeError, json.JSONDecodeError) as error:
         return JSONResponse({'error': str(error) or 'Dados inválidos'}, status_code=400)
+
+
+def _runner_token(request: Request) -> bool:
+    authorization = request.headers.get('authorization', '')
+    return authorization.startswith('Bearer ') and assistant.runner_agent(agent_store(), authorization[7:])
+
+
+async def assistant_job_claim(request: Request) -> Response:
+    """Executor no host (runner/assistant_runner.py) pega a próxima tarefa de CLI. Autentica com o token do agente assistente."""
+    if not _runner_token(request):
+        return JSONResponse({'error': 'Token inválido'}, status_code=401)
+    try:
+        if int(request.headers.get('content-length', '0')) > 500:
+            raise ValueError('Dados inválidos')
+        job = await asyncio.to_thread(assistant.claim_job, agent_store(), (await request.json()).get('runner'))
+    except (ValueError, AttributeError, json.JSONDecodeError) as error:
+        return JSONResponse({'error': str(error) or 'Dados inválidos'}, status_code=400)
+    return JSONResponse({'job': job})
+
+
+async def assistant_job_finish(request: Request) -> Response:
+    if not _runner_token(request):
+        return JSONResponse({'error': 'Token inválido'}, status_code=401)
+    try:
+        if int(request.headers.get('content-length', '0')) > 20000:
+            raise ValueError('Dados inválidos')
+        data = await request.json()
+        ok = data.get('ok') is True
+        done = await asyncio.to_thread(assistant.finish_job, agent_store(), request.path_params['job_id'], ok, data.get('output', ''))
+    except (ValueError, AttributeError, json.JSONDecodeError) as error:
+        return JSONResponse({'error': str(error) or 'Dados inválidos'}, status_code=400)
+    if not done:
+        return JSONResponse({'error': 'Tarefa não está em execução'}, status_code=409)
+    if not ok:
+        takeover = assistant.get_takeover(agent_store(), done['chat_jid'])
+        if takeover:
+            output = str(data.get('output', ''))[-300:]
+            await assistant.notify_owner(agent_store(), STORE, takeover, assistant.contact_name(STORE / 'messages.db', done['chat_jid']), 'O executor falhou ao responder: ' + output, assistant.get_settings(agent_store()))
+    return JSONResponse({'status': 'ok'})
 
 
 async def personality_endpoint(request: Request) -> Response:
@@ -923,7 +962,7 @@ http_mcp = secure_mcp.create_http_mcp()
 http_mcp_app = http_mcp.streamable_http_app()
 
 app = Starlette(
-    routes=[Route('/api/push', push_settings, methods=['GET', 'POST', 'DELETE']), Route('/api/personality', personality_endpoint, methods=['GET', 'POST']), Route('/api/assistant', assistant_endpoint, methods=['GET', 'POST']), Route('/api/assistant/chat', assistant_chat_endpoint, methods=['GET', 'POST']), Route('/sw.js', service_worker), Route('/', page), Route('/chats', page), Route('/agents', page), Route('/activity', page), Route('/approvals', page), Route('/settings', page), Route('/transcriptions', page), Route('/contacts', page), Route('/groups', page), Route('/projects', page), Route('/login', login, methods=['POST']), Route('/logout', logout, methods=['POST']), Route('/api/status', status), Route('/api/health', health), Route('/api/me', me), Route('/api/password', change_password, methods=['POST']), Route('/api/media', make_media_endpoint(MediaService(STORE), authenticated)), Route('/api/chats', chats), Route('/api/chats/export', export_chat), Route('/api/activity', activity), Route('/api/contacts', contacts_endpoint, methods=['GET', 'POST']), Route('/api/projects', projects_endpoint, methods=['GET', 'POST']), Route('/api/projects/{project_id}/{action}', project_action, methods=['POST']), Route('/api/transcriptions', transcription_endpoint, methods=['GET', 'POST']), Route('/api/models', models_endpoint, methods=['GET', 'POST']), Route('/api/transcriptions/list', transcription_list), Route('/api/approvals', approvals), Route('/api/access-requests', access_requests_endpoint), Route('/api/access-requests/settings', access_settings_endpoint, methods=['POST']), Route('/api/access-requests/{request_id}/{action}', access_request_action, methods=['POST']), Route('/api/approvals/{request_id}/attachment', approval_attachment), Route('/api/approvals/{request_id}/{action}', approval_action, methods=['POST']), Route('/api/messages/send', manual_send, methods=['POST']), Route('/api/attachments/send', manual_attachment, methods=['POST']), Route('/api/agents', agents, methods=['GET', 'POST']), Route('/api/agents/{agent_id}/{action}', agent_action, methods=['POST']), Route('/api/messages', messages), Route('/api/qr', qr), Route('/api/reconnect', reconnect, methods=['POST']), Route('/static/{name}', static), Mount('/', app=http_mcp_app)],
+    routes=[Route('/api/push', push_settings, methods=['GET', 'POST', 'DELETE']), Route('/api/personality', personality_endpoint, methods=['GET', 'POST']), Route('/api/assistant', assistant_endpoint, methods=['GET', 'POST']), Route('/api/assistant/chat', assistant_chat_endpoint, methods=['GET', 'POST']), Route('/api/assistant/jobs/claim', assistant_job_claim, methods=['POST']), Route('/api/assistant/jobs/{job_id}/finish', assistant_job_finish, methods=['POST']), Route('/sw.js', service_worker), Route('/', page), Route('/chats', page), Route('/agents', page), Route('/activity', page), Route('/approvals', page), Route('/settings', page), Route('/transcriptions', page), Route('/contacts', page), Route('/groups', page), Route('/projects', page), Route('/login', login, methods=['POST']), Route('/logout', logout, methods=['POST']), Route('/api/status', status), Route('/api/health', health), Route('/api/me', me), Route('/api/password', change_password, methods=['POST']), Route('/api/media', make_media_endpoint(MediaService(STORE), authenticated)), Route('/api/chats', chats), Route('/api/chats/export', export_chat), Route('/api/activity', activity), Route('/api/contacts', contacts_endpoint, methods=['GET', 'POST']), Route('/api/projects', projects_endpoint, methods=['GET', 'POST']), Route('/api/projects/{project_id}/{action}', project_action, methods=['POST']), Route('/api/transcriptions', transcription_endpoint, methods=['GET', 'POST']), Route('/api/models', models_endpoint, methods=['GET', 'POST']), Route('/api/transcriptions/list', transcription_list), Route('/api/approvals', approvals), Route('/api/access-requests', access_requests_endpoint), Route('/api/access-requests/settings', access_settings_endpoint, methods=['POST']), Route('/api/access-requests/{request_id}/{action}', access_request_action, methods=['POST']), Route('/api/approvals/{request_id}/attachment', approval_attachment), Route('/api/approvals/{request_id}/{action}', approval_action, methods=['POST']), Route('/api/messages/send', manual_send, methods=['POST']), Route('/api/attachments/send', manual_attachment, methods=['POST']), Route('/api/agents', agents, methods=['GET', 'POST']), Route('/api/agents/{agent_id}/{action}', agent_action, methods=['POST']), Route('/api/messages', messages), Route('/api/qr', qr), Route('/api/reconnect', reconnect, methods=['POST']), Route('/static/{name}', static), Mount('/', app=http_mcp_app)],
     middleware=[Middleware(BaseHTTPMiddleware, dispatch=protect)],
     lifespan=lifespan,
 )

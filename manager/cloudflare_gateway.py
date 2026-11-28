@@ -43,7 +43,7 @@ class Gateway:
         origins = [v for k, v in headers if k.lower() == b'origin']
         if not peer or not peer.is_loopback or hosts != [self.host] or len(origins) > 1 or (origins and origins[0] != self.origin):
             return await Response(status_code=403)(scope, receive, send)
-        if scope['path'] == '/mcp' or scope['path'].startswith('/mcp/'):
+        if scope['path'] == '/mcp' or scope['path'].startswith(('/mcp/', '/api/assistant/jobs')):  # MCP e executor do assistente: só local
             return await Response(status_code=404)(scope, receive, send)
 
         async def body():
