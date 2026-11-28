@@ -134,7 +134,7 @@ function initChats() {
     const content = input.value, file = attachment.files[0], target = currentChat;
     if (!content.trim() && !file) return;
     if (file && file.size > 20 * 1024 * 1024) { feedback.textContent = 'O anexo excede 20 MiB.'; return; }
-    if (file && /\.(ogg|mp3|wav|m4a|opus|aac|flac)$/i.test(file.name) && content.trim()) { feedback.textContent = 'Áudios não aceitam legenda; envie o texto separadamente.'; return; }
+    if (file && /\.(ogg|mp3|wav|m4a|opus|aac|flac|weba)$/i.test(file.name) && content.trim()) { feedback.textContent = 'Áudios não aceitam legenda; envie o texto separadamente.'; return; }
     if (!confirm('Enviar para ' + (target.name || target.jid) + '?')) return;
     button.disabled = true; feedback.textContent = 'Enviando…';
     try {

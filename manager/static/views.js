@@ -19,6 +19,8 @@
     image: 'M4 5h16v14H4zm2 2v8.6l3.5-3.5 3 3 2-2 3.5 3.5V7zm9 1.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z',
     mic: 'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zm-7 9h2a5 5 0 0 0 10 0h2a7 7 0 0 1-6 6.9V21h-2v-2.1A7 7 0 0 1 5 12z',
     send: 'M3 20.5 21 12 3 3.5v6.6l12 1.9-12 1.9z',
+    stop: 'M7 7h10v10H7z',
+    trash: 'M9 3h6l1 1h4v2H4V4h4zM6 8h12l-1 13H7zm3 2v9h2v-9zm4 0v9h2v-9z',
     filter: 'M4 6h16v2H4zm3 5h10v2H7zm3 5h4v2h-4z',
     more: 'M12 7a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm0 7a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm0 7a2 2 0 1 1 0-4 2 2 0 0 1 0 4z',
     user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-3.3 0-8 1.7-8 5v1h16v-1c0-3.3-4.7-5-8-5z',
@@ -469,17 +471,27 @@
     $('message-form').before(chip);
     const kindOf = f => /^image\//.test(f.type) || /\.(jpe?g|png|gif|webp)$/i.test(f.name) ? ['Foto', 'image']
       : /^video\//.test(f.type) || /\.(mp4|mov|avi)$/i.test(f.name) ? ['Vídeo', 'video']
-      : /^audio\//.test(f.type) || /\.(ogg|mp3|wav|m4a|opus|aac|flac)$/i.test(f.name) ? ['Áudio', 'audio'] : ['Arquivo', 'doc'];
+      : /^audio\//.test(f.type) || /\.(ogg|mp3|wav|m4a|opus|aac|flac|weba)$/i.test(f.name) ? ['Áudio', 'audio'] : ['Arquivo', 'doc'];
     const sizeOf = n => n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' MB';
+    const chipAudio = el('audio', 'attach-audio');
+    chipAudio.controls = true;
+    chipAudio.preload = 'metadata';
+    chipAudio.hidden = true;
+    chipText.append(chipAudio);
+    let chipUrl = '';
     function renderChip() {
       const file = attachment.files && attachment.files[0];
       chip.hidden = !file;
+      if (chipUrl) { chipAudio.pause(); chipAudio.removeAttribute('src'); URL.revokeObjectURL(chipUrl); chipUrl = ''; }
+      chipAudio.hidden = true;
+      if (typeof updateComposer === 'function') updateComposer();
       if (!file) { input.placeholder = 'Mensagem'; return; }
       const [label, kind] = kindOf(file), tooBig = file.size > 20 * 1024 * 1024;
+      if (kind === 'audio' && !tooBig) { chipUrl = URL.createObjectURL(file); chipAudio.src = chipUrl; chipAudio.hidden = false; } // ouvir antes de enviar
       chip.dataset.kind = kind;
       chip.dataset.tone = tooBig ? 'bad' : '';
       chipKind.textContent = label;
-      chipName.textContent = file.name;
+      chipName.textContent = /^audio-\d{8}-\d{6}\.\w+$/.test(file.name) ? 'Áudio gravado' : file.name;
       chipMeta.textContent = sizeOf(file.size) + (tooBig ? ' · passa do limite de 20 MB' : kind === 'audio' ? ' · áudio vai sem legenda' : kind === 'doc' ? ' · enviado como documento' : ' · escreva uma legenda se quiser');
       input.placeholder = kind === 'audio' ? 'Áudio não leva legenda' : 'Legenda (opcional)';
     }
@@ -498,6 +510,93 @@
     conversation.addEventListener('dragleave', event => { if (!conversation.contains(event.relatedTarget)) conversation.dataset.drop = ''; });
     conversation.addEventListener('drop', event => { if (attachment.disabled) return; event.preventDefault(); conversation.dataset.drop = ''; takeFile(event.dataTransfer.files[0]); });
     input.addEventListener('paste', event => { const file = [...(event.clipboardData?.files || [])][0]; if (file) { event.preventDefault(); takeFile(file); } });
+
+    // --- gravar áudio: microfone no lugar do enviar quando não há texto nem anexo (como no WhatsApp) ---
+    const composer = $('message-form');
+    const canRecord = typeof window.MediaRecorder === 'function';
+    const mic = iconButton('mic', 'Gravar áudio', 'mic-btn');
+    mic.id = 'message-mic';
+    send.after(mic);
+    const recBar = el('div', 'rec-bar');
+    recBar.setAttribute('role', 'group');
+    recBar.setAttribute('aria-label', 'Gravando áudio');
+    const recCancel = iconButton('trash', 'Descartar gravação', 'rec-cancel');
+    const recLive = el('div', 'rec-live');
+    const recDot = el('span', 'rec-dot');
+    const recTime = el('span', 'rec-time', '0:00');
+    recTime.setAttribute('aria-live', 'off');
+    recLive.append(recDot, recTime, el('span', 'rec-label', 'Gravando…'));
+    const recStop = iconButton('stop', 'Parar e ouvir antes de enviar', 'rec-stop');
+    const recSend = iconButton('send', 'Enviar áudio', 'rec-send');
+    recBar.append(recCancel, recLive, recStop, recSend);
+    composer.append(recBar);
+    function updateComposer() {
+      const empty = !input.value.trim() && !(attachment.files && attachment.files[0]);
+      composer.dataset.mode = canRecord && empty ? 'mic' : 'send';
+      mic.disabled = input.disabled;
+    }
+    input.addEventListener('input', updateComposer);
+    composer.addEventListener('submit', () => setTimeout(updateComposer, 0));
+    new MutationObserver(updateComposer).observe(input, { attributes: true, attributeFilter: ['disabled'] });
+    updateComposer();
+
+    const MAX_REC_MS = 15 * 60 * 1000;
+    let rec = null; // { recorder, stream, chunks, started, timer, then, jid }
+    const clock = ms => { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+    function extensionOf(mime) { return /ogg/.test(mime) ? '.ogg' : /mp4|aac|m4a/.test(mime) ? '.m4a' : '.weba'; }
+    function endRecording(then) {
+      if (!rec) return;
+      rec.then = then;
+      clearInterval(rec.timer);
+      if (rec.recorder.state !== 'inactive') rec.recorder.stop(); else finish();
+    }
+    function finish() {
+      const current = rec;
+      rec = null;
+      for (const track of current.stream.getTracks()) track.stop();
+      composer.dataset.rec = '';
+      updateComposer();
+      if (current.then === 'discard') { input.focus(); return; }
+      if (savedChat()?.jid !== current.jid) { toast('Gravação descartada: você trocou de conversa.'); return; }
+      const elapsed = Date.now() - current.started;
+      const mime = current.recorder.mimeType || current.chunks[0]?.type || 'audio/webm';
+      const blob = new Blob(current.chunks, { type: mime });
+      if (elapsed < 1000 || !blob.size) { toast('Áudio muito curto. Segure um pouco mais.'); return; }
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
+      takeFile(new File([blob], 'audio-' + stamp + extensionOf(mime), { type: mime.split(';')[0] }));
+      if (current.then === 'send') { input.value = ''; composer.requestSubmit(); } // app.js confirma o destinatário antes de enviar
+    }
+    async function startRecording() {
+      if (rec || input.disabled) return;
+      if (!navigator.mediaDevices?.getUserMedia) { toast('Gravar áudio exige conexão segura (HTTPS ou localhost).'); return; }
+      let stream;
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+      catch (error) { toast(error?.name === 'NotAllowedError' ? 'Permita o microfone no navegador para gravar.' : 'Nenhum microfone disponível.'); return; }
+      const type = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/mp4'].find(t => MediaRecorder.isTypeSupported?.(t));
+      let recorder;
+      try { recorder = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 48000 } : undefined); }
+      catch (_) { for (const track of stream.getTracks()) track.stop(); toast('Este navegador não grava áudio.'); return; }
+      const session = { recorder, stream, chunks: [], started: Date.now(), timer: 0, then: 'discard', jid: savedChat()?.jid };
+      rec = session;
+      recorder.addEventListener('dataavailable', event => { if (event.data?.size) session.chunks.push(event.data); });
+      recorder.addEventListener('stop', () => { if (rec === session) finish(); });
+      recorder.start(250);
+      recTime.textContent = '0:00';
+      composer.dataset.rec = 'on';
+      session.timer = setInterval(() => {
+        const elapsed = Date.now() - session.started;
+        recTime.textContent = clock(elapsed);
+        if (elapsed >= MAX_REC_MS) { endRecording('review'); toast('Limite de 15 minutos. Ouça e envie.'); }
+      }, 250);
+      recSend.focus();
+    }
+    mic.addEventListener('click', startRecording);
+    recCancel.addEventListener('click', () => endRecording('discard'));
+    recStop.addEventListener('click', () => endRecording('review'));
+    recSend.addEventListener('click', () => endRecording('send'));
+    document.addEventListener('keydown', event => { if (rec && event.key === 'Escape') endRecording('discard'); });
+    new MutationObserver(() => { if (rec && savedChat()?.jid !== rec.jid) { endRecording('discard'); toast('Gravação descartada: você trocou de conversa.'); } }).observe(title, { childList: true, characterData: true, subtree: true });
+    addEventListener('pagehide', () => endRecording('discard'));
 
     // --- folha da mensagem (tocar para abrir) ---
     const sheet = el('dialog', 'msg-sheet');

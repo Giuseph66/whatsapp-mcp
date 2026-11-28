@@ -1,5 +1,7 @@
 import io
 import os
+import shutil
+import subprocess
 import wave
 import sys
 from pathlib import Path
@@ -56,6 +58,16 @@ def test_audio_converts_locally_to_opus(isolated_outbox):
     assert kind == 'audio' and path.endswith('.ogg')
     assert open(path, 'rb').read(4) == b'OggS'
     assert outbound.verify_snapshot(path, digest) == path
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg'), reason='ffmpeg ausente')
+def test_browser_recording_webm_is_audio_and_converts(isolated_outbox, tmp_path):
+    assert outbound.classify('gravacao.weba') == 'audio'
+    source = tmp_path / 'gravacao.weba'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'libopus', '-f', 'webm', '-y', str(source)], check=True)
+    path, name, _, kind = outbound.snapshot(io.BytesIO(source.read_bytes()), 'gravacao.weba', 'audio')
+    assert kind == 'audio' and name == 'gravacao.weba' and path.endswith('.ogg')
+    assert open(path, 'rb').read(4) == b'OggS'
 
 
 @pytest.mark.asyncio

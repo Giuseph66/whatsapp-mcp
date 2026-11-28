@@ -15,7 +15,7 @@ SNAPSHOTS = OUTBOX / 'manager-snapshots'
 KINDS = {
     'image': {'.jpg', '.jpeg', '.png', '.gif', '.webp'},
     'video': {'.mp4', '.mov', '.avi'},
-    'audio': {'.ogg', '.mp3', '.wav', '.m4a', '.opus', '.aac', '.flac'},
+    'audio': {'.ogg', '.mp3', '.wav', '.m4a', '.opus', '.aac', '.flac', '.weba'},  # .weba: gravação do navegador (webm/opus)
 }
 
 
