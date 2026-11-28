@@ -66,16 +66,23 @@
     const expire = num('access-expire', 'Pedido expira após (minutos)', 1, 1440);
     const cooldown = num('access-cooldown', 'Espera após recusa (minutos)', 0, 1440);
     const max = num('access-max', 'Máximo de pedidos pendentes por agente', 1, 50);
+    form.append(el('h3', '', 'Regras do envio automático'), el('p', 'muted', 'Fora destas regras o envio fica aguardando aprovação. Anexos sempre exigem aprovação.'));
+    const chars = num('access-chars', 'Tamanho máximo do texto (caracteres)', 1, 4096);
+    const perHour = num('access-hour', 'Máximo de envios automáticos por conversa por hora (0 desativa)', 0, 120);
+    const links = check(form, 'access-links', 'Mensagens com link exigem aprovação');
+    const groups = check(form, 'access-groups', 'Nunca enviar automaticamente em grupos');
+    const suspicious = num('access-suspicious', 'Bloquear após mensagem suspeita recebida nas últimas (horas, 0 desativa)', 0, 720);
+    const activity = check(form, 'access-activity', 'Notificação de atividade por agente, com botão “Pausar agente”');
     const note = el('p', 'muted'); form.append(el('button', '', 'Salvar notificações'), feedback, note);
     const anchor = view.querySelector('.settings-panel'); (anchor ? anchor.parentNode : view).insertBefore(panel, anchor ? anchor.nextSibling : null);
-    const fill = (s) => { desktop.checked = s.notify_desktop; urgency.value = s.urgency; auto.checked = s.auto_send; expire.value = s.expire_minutes; cooldown.value = s.cooldown_minutes; max.value = s.max_pending; };
+    const fill = (s) => { desktop.checked = s.notify_desktop; urgency.value = s.urgency; auto.checked = s.auto_send; expire.value = s.expire_minutes; cooldown.value = s.cooldown_minutes; max.value = s.max_pending; chars.value = s.auto_max_chars; perHour.value = s.auto_max_per_hour; links.checked = s.auto_block_links; groups.checked = s.auto_block_groups; suspicious.value = s.auto_suspicious_hours; activity.checked = s.notify_activity; };
     fetch('/api/access-requests').then((r) => r.ok ? r.json() : Promise.reject()).then((data) => {
       fill(data.settings);
       note.textContent = data.desktop_available ? '' : 'notify-send não encontrado neste servidor: os pedidos aparecem somente no painel.';
     }).catch(() => { feedback.textContent = 'Não foi possível carregar.'; });
     form.addEventListener('submit', async (event) => {
       event.preventDefault(); feedback.textContent = 'Salvando…';
-      const body = {notify_desktop: desktop.checked, urgency: urgency.value, auto_send: auto.checked, expire_minutes: Number(expire.value), cooldown_minutes: Number(cooldown.value), max_pending: Number(max.value)};
+      const body = {notify_desktop: desktop.checked, urgency: urgency.value, auto_send: auto.checked, expire_minutes: Number(expire.value), cooldown_minutes: Number(cooldown.value), max_pending: Number(max.value), auto_max_chars: Number(chars.value), auto_max_per_hour: Number(perHour.value), auto_block_links: links.checked, auto_block_groups: groups.checked, auto_suspicious_hours: Number(suspicious.value), notify_activity: activity.checked};
       try {
         const r = await fetch('/api/access-requests/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
         const data = await r.json(); if (!r.ok) throw Error(data.error || '');

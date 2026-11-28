@@ -23,6 +23,7 @@ import transcriptions
 import media_preview
 import sending
 import access_requests
+import injection
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = Path(os.environ.get('MANAGER_DATA_DIR', ROOT / 'whatsapp-bridge' / 'store'))
@@ -93,7 +94,7 @@ class SecureService:
                 timestamp = target['timestamp']
                 previous = db.execute('SELECT '+columns+' FROM messages WHERE chat_jid=? AND (julianday(timestamp)<julianday(?) OR (julianday(timestamp)=julianday(?) AND id<?)) ORDER BY julianday(timestamp) DESC,id DESC LIMIT ?', (chat_jid,timestamp,timestamp,message_id,before)).fetchall()
                 following = db.execute('SELECT '+columns+' FROM messages WHERE chat_jid=? AND (julianday(timestamp)>julianday(?) OR (julianday(timestamp)=julianday(?) AND id>?)) ORDER BY julianday(timestamp),id LIMIT ?', (chat_jid,timestamp,timestamp,message_id,after)).fetchall()
-            messages = [dict(row) for row in reversed(previous)] + [dict(target)] + [dict(row) for row in following]
+            messages = injection.annotate([dict(row) for row in reversed(previous)] + [dict(target)] + [dict(row) for row in following])
             status = 'success'
             return {'chat_jid': chat_jid, 'message_id': message_id, 'messages': messages}
         finally:
@@ -120,7 +121,7 @@ class SecureService:
                     status = 'success'
                     return {'available': False, 'reason': 'Marcador de leitura do WhatsApp indisponível', 'messages': []}
                 rows = db.execute('SELECT id,chat_jid,sender,content,timestamp,is_from_me,media_type,quoted_message_id FROM messages WHERE chat_jid=? AND is_from_me=0 AND julianday(timestamp)>julianday(?) ORDER BY julianday(timestamp) DESC,id DESC LIMIT ? OFFSET ?', (chat_jid,watermark,limit,page*limit)).fetchall()
-                messages = [dict(row) for row in rows]
+                messages = injection.annotate([dict(row) for row in rows])
             status = 'success'
             return {'available': True, 'last_read_time': watermark, 'messages': messages}
         finally:
@@ -404,6 +405,13 @@ class SecureService:
         agent = self.access.authenticate(self.token)
         if result.get('status') != 'pending' or not agent or not self.access.allowed(agent, 'send_auto', chat_jid):
             return result
+        with self.access.connect() as db:
+            body, media_kind = db.execute('SELECT body, media_kind FROM send_requests WHERE id = ?', (result['request_id'],)).fetchone()
+        reason = await asyncio.to_thread(access_requests.auto_block_reason, self.access, self.messages, agent, chat_jid, body, media_kind)
+        if reason:
+            with self.access.connect() as db:
+                db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('system', 'send.auto_blocked', ?, ?, ?)", (result['request_id'], chat_jid, reason[:200]))
+            return {**result, 'message': f'Aguardando aprovação humana: {reason}. Nada foi enviado.'}
         sender = SENDER or (lambda *args: sending.bridge_send(self.messages.parent, *args))
         code, final = await sending.execute(self.access, result['request_id'], 'approve', sender, actor=agent, require_auto=True)
         if code != 200:
@@ -473,7 +481,7 @@ class SecureService:
             with closing(sqlite3.connect(self.messages.resolve().as_uri() + '?mode=ro', uri=True)) as db:
                 db.row_factory = sqlite3.Row
                 rows = db.execute('SELECT id, chat_jid, sender, content, timestamp, is_from_me, media_type, quoted_message_id FROM messages WHERE ' + ' AND '.join(where) + ' ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?', params).fetchall()
-                result = [dict(row) for row in rows]
+                result = injection.annotate([dict(row) for row in rows])
             status = 'success'
         finally:
             with self.access.connect() as db:

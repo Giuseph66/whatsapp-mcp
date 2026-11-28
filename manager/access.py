@@ -26,9 +26,9 @@ class AccessStore:
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             version = db.execute('PRAGMA user_version').fetchone()[0]
-            if version > 12:
+            if version > 13:
                 raise RuntimeError('Versão de banco de controle desconhecida')
-            for target, filename in ((1, '001_initial.sql'), (2, '002_send_requests.sql'), (3, '003_send_media.sql'), (4, '004_admin_sessions.sql'), (5, '005_admin_users.sql'), (6, '006_transcriptions.sql'), (7, '007_catalog.sql'), (8, '008_auto_transcribe.sql'), (9, '009_transcription_origin.sql'), (10, '010_settings.sql'), (11, '011_transcription_generation.sql'), (12, '012_access_requests.sql')):
+            for target, filename in ((1, '001_initial.sql'), (2, '002_send_requests.sql'), (3, '003_send_media.sql'), (4, '004_admin_sessions.sql'), (5, '005_admin_users.sql'), (6, '006_transcriptions.sql'), (7, '007_catalog.sql'), (8, '008_auto_transcribe.sql'), (9, '009_transcription_origin.sql'), (10, '010_settings.sql'), (11, '011_transcription_generation.sql'), (12, '012_access_requests.sql'), (13, '013_agent_pause.sql')):
                 if version < target:
                     migration = (MIGRATIONS / filename).read_text(encoding='utf-8')
                     for statement in migration.split(';'):
@@ -62,11 +62,19 @@ class AccessStore:
             return None
         digest = hashlib.sha256(token.encode()).hexdigest()
         with self.connect() as db:
-            row = db.execute('SELECT id FROM agents WHERE token_hash = ? AND active = 1', (digest,)).fetchone()
+            row = db.execute('SELECT id FROM agents WHERE token_hash = ? AND active = 1 AND paused = 0', (digest,)).fetchone()
             if row:
                 db.execute("UPDATE agents SET last_access_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?", row)
                 return row[0]
         return None
+
+    def set_paused(self, agent_id: str, paused: bool, actor: str = 'admin') -> None:
+        """Pausa/reativa o acesso sem trocar o token nem perder permissões."""
+        with self.connect() as db:
+            changed = db.execute('UPDATE agents SET paused = ? WHERE id = ? AND active = 1', (1 if paused else 0, agent_id)).rowcount
+            if not changed:
+                raise ValueError('Agente ativo não encontrado')
+            db.execute("INSERT INTO audit_events (actor, action, target, status) VALUES (?, ?, ?, 'success')", (actor, 'agent.pause' if paused else 'agent.resume', agent_id))
 
     def revoke(self, agent_id: str) -> None:
         with self.connect() as db:

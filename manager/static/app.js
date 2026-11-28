@@ -172,6 +172,7 @@ function initAgents() {
     if (!response.ok) throw Error('Não foi possível concluir a operação.');
     return response.status === 204 ? null : response.json();
   }
+  const openAgents = new Set();
   async function load() {
     try {
       const data = await request('/api/agents'); list.replaceChildren();
@@ -180,18 +181,25 @@ function initAgents() {
         const item = document.createElement('section'); item.className = 'agent-item';
         const header = document.createElement('div'); header.className = 'agent-header';
         const title = document.createElement('div'), name = document.createElement('h2'), id = document.createElement('small');
-        name.textContent = agent.name; id.textContent = agent.id + (agent.active ? ' · Ativo' : ' · Revogado'); title.append(name, id); header.append(title);
+        name.textContent = agent.name; id.textContent = agent.id + (!agent.active ? ' · Revogado' : agent.paused ? ' · Pausado' : ' · Ativo'); title.append(name, id); header.append(title);
         if (agent.active) {
-          for (const [label, action] of [['Renovar token', 'rotate'], ['Revogar agente', 'revoke']]) {
-            const button = document.createElement('button'); button.className = 'quiet'; button.textContent = label;
+          for (const [label, action] of [[agent.paused ? 'Reativar acesso' : 'Pausar acesso', agent.paused ? 'resume' : 'pause'], ['Renovar token', 'rotate'], ['Revogar agente', 'revoke']]) {
+            const button = document.createElement('button'); button.className = action === 'resume' ? '' : 'quiet'; button.textContent = label;
             button.addEventListener('click', async () => {
-              if (!confirm(action === 'revoke' ? 'Revogar o acesso deste agente?' : 'Renovar o token e invalidar o anterior?')) return;
+              if (action !== 'pause' && action !== 'resume' && !confirm(action === 'revoke' ? 'Revogar o acesso deste agente?' : 'Renovar o token e invalidar o anterior?')) return;
               try { const data = await request('/api/agents/' + encodeURIComponent(agent.id) + '/' + action, {}); if (data?.token) showToken(data.token); await load(); } catch (e) { showError(e.message); }
             }); header.append(button);
           }
         }
-        item.append(header);
         const grants = data.grants.filter(g => g.agent_id === agent.id);
+        const toolsId = 'agent-tools-' + agent.id, toolsLabel = grants.length + (grants.length === 1 ? ' ferramenta' : ' ferramentas');
+        const toggle = document.createElement('button'), body = document.createElement('div');
+        toggle.className = 'quiet'; toggle.setAttribute('aria-controls', toolsId); body.id = toolsId;
+        const setOpen = open => { if (open) openAgents.add(agent.id); else openAgents.delete(agent.id); body.hidden = !open; toggle.setAttribute('aria-expanded', String(open)); toggle.textContent = toolsLabel + (open ? ' ▴' : ' ▾'); };
+        toggle.addEventListener('click', () => setOpen(body.hidden));
+        setOpen(openAgents.has(agent.id));
+        header.insertBefore(toggle, title.nextSibling);
+        item.append(header, body);
         const grantList = document.createElement('div'); grantList.className = 'grant-list';
         if (!grants.length) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'Nenhuma conversa autorizada.'; grantList.append(p); }
         for (const grant of grants) {
@@ -200,7 +208,7 @@ function initAgents() {
           if (agent.active) { const remove = document.createElement('button'); remove.className = 'quiet'; remove.textContent = 'Remover'; remove.addEventListener('click', async () => { try { await request('/api/agents/' + encodeURIComponent(agent.id) + '/ungrant', grant); await load(); } catch (e) { showError(e.message); } }); row.append(remove); }
           grantList.append(row);
         }
-        item.append(grantList);
+        body.append(grantList);
         if (agent.active) {
           const form = document.createElement('form'); form.className = 'grant-form';
           const input = document.createElement('input'); input.placeholder = 'JID da conversa'; input.setAttribute('aria-label', 'JID da conversa'); input.required = true;
@@ -208,7 +216,7 @@ function initAgents() {
           for (const [value, label] of [['read_contacts', 'Consultar contato'], ['read_groups', 'Consultar grupo'], ['read_chats', 'Ver conversa'], ['read_messages', 'Ler mensagens'], ['read_media', 'Acessar mídias'], ['transcribe_audio', 'Transcrever áudios'], ['send_text', 'Solicitar texto'], ['send_image', 'Solicitar imagem'], ['send_audio', 'Solicitar áudio'], ['send_video', 'Solicitar vídeo'], ['send_document', 'Solicitar documento']]) { const option = document.createElement('option'); option.value = value; option.textContent = label; select.append(option); }
           const button = document.createElement('button'); button.textContent = 'Autorizar'; button.type = 'submit'; form.append(input, select, button);
           form.addEventListener('submit', async event => { event.preventDefault(); try { await request('/api/agents/' + encodeURIComponent(agent.id) + '/grant', {permission: select.value, chat_jid: input.value.trim()}); await load(); } catch (e) { showError(e.message); } });
-          item.append(form);
+          body.append(form);
         }
         list.append(item);
       }

@@ -405,7 +405,7 @@ async def agents(request: Request) -> Response:
     if request.method == 'GET':
         with agent_store().connect() as db:
             db.row_factory = sqlite3.Row
-            rows = db.execute('SELECT id, name, active, created_at, last_access_at FROM agents ORDER BY created_at DESC').fetchall()
+            rows = db.execute('SELECT id, name, active, paused, created_at, last_access_at FROM agents ORDER BY created_at DESC').fetchall()
             grants = db.execute('SELECT agent_id, permission, chat_jid FROM agent_permissions ORDER BY chat_jid').fetchall()
         return JSONResponse({'agents': [dict(row) for row in rows], 'grants': [dict(row) for row in grants]})
     if request.headers.get('origin') != ORIGIN:
@@ -433,6 +433,8 @@ async def agent_action(request: Request) -> Response:
         store = agent_store()
         if action == 'revoke':
             store.revoke(agent_id)
+        elif action in ('pause', 'resume'):
+            store.set_paused(agent_id, action == 'pause')
         elif action == 'rotate':
             return JSONResponse({'token': store.rotate_token(agent_id)})
         elif action in ('grant', 'ungrant'):
@@ -800,7 +802,7 @@ async def protect(request: Request, call_next):
         authorization = request.headers.get('authorization', '')
         agent_id = agent_store().authenticate(authorization[7:]) if authorization.startswith('Bearer ') else None
         if not agent_id:
-            return JSONResponse({'error': 'Token inválido'}, status_code=401, headers={'WWW-Authenticate': 'Bearer'})
+            return JSONResponse({'error': 'Token inválido, revogado ou agente pausado'}, status_code=401, headers={'WWW-Authenticate': 'Bearer'})
         now = time.monotonic()
         calls = mcp_calls_by_agent.setdefault(agent_id, deque())
         while calls and now - calls[0] >= 60:

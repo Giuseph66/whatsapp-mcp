@@ -25,7 +25,15 @@ LABELS = {
     'transcribe': 'Transcrever áudios',
     'full': 'Contexto completo: ler tudo e transcrever áudios',
 }
-DEFAULTS = {'notify_desktop': True, 'urgency': 'critical', 'auto_send': True, 'expire_minutes': 30, 'cooldown_minutes': 10, 'max_pending': 5}
+DEFAULTS = {
+    'notify_desktop': True, 'urgency': 'critical', 'auto_send': True, 'expire_minutes': 30, 'cooldown_minutes': 10, 'max_pending': 5,
+    # Regras do envio automático: fora delas, o envio fica pendente de aprovação humana.
+    'auto_max_chars': 500, 'auto_max_per_hour': 5, 'auto_block_links': True, 'auto_block_groups': True, 'auto_suspicious_hours': 24,
+    # Uma notificação por agente, atualizada no lugar, com o botão de pânico.
+    'notify_activity': True,
+}
+LIMITS = {'expire_minutes': (1, 1440), 'cooldown_minutes': (0, 1440), 'max_pending': (1, 50), 'auto_max_chars': (1, 4096), 'auto_max_per_hour': (0, 120), 'auto_suspicious_hours': (0, 720)}
+LINK = re.compile(r'(https?://|www\.|\b[a-z0-9-]{2,}\.(com|net|org|br|io|me|ly|co|app|xyz|info|link|site|online|gg|to)\b|wa\.me/)', re.IGNORECASE)
 PHONE = re.compile(r'^\+?[0-9 ()\-.]{8,25}$')
 NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
 
@@ -81,7 +89,7 @@ def save_settings(store, data: dict) -> dict:
                 raise ValueError('Valor inválido')
             values[name] = '1' if value else '0'
         elif isinstance(default, int):
-            limits = {'expire_minutes': (1, 1440), 'cooldown_minutes': (0, 1440), 'max_pending': (1, 50)}[name]
+            limits = LIMITS[name]
             if type(value) is not int or not limits[0] <= value <= limits[1]:
                 raise ValueError('Valor fora do intervalo')
             values[name] = str(value)
@@ -246,6 +254,67 @@ class DesktopNotifier:
         answer = out.decode(errors='replace').strip()
         return answer if answer in ('yes', 'no') else None
 
+    async def show(self, title: str, body: str, replace_id: int | None, on_id, actions: tuple = ('block=Pausar agente',)) -> str | None:
+        """Mostra/atualiza a notificação de atividade (mesmo ID); devolve a ação clicada ou None ao fechar."""
+        args = ['notify-send', '--app-name=WhatsApp MCP', '--icon=mail-send', '--urgency=normal', '--print-id']
+        if replace_id:
+            args.append(f'--replace-id={int(replace_id)}')
+        args += [f'--action={action}' for action in actions] + [title, body]
+        try:
+            process = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        except OSError:
+            return None
+        try:
+            first = (await process.stdout.readline()).decode(errors='replace').strip()
+            if first.isdigit():
+                on_id(int(first))
+            answer = (await process.stdout.readline()).decode(errors='replace').strip()
+            await process.wait()
+            return answer or None
+        except asyncio.CancelledError:
+            with suppress(ProcessLookupError):
+                process.kill()
+            with suppress(Exception):
+                await process.wait()
+            raise
+
+
+def auto_block_reason(store, messages_db: Path, agent_id: str, chat_jid: str, body: str, media_kind: str | None) -> str | None:
+    """Regras do envio automático. Devolve o motivo para exigir aprovação humana, ou None se pode sair."""
+    import injection
+    settings = get_settings(store)
+    if media_kind:
+        return 'anexos sempre exigem aprovação'
+    if settings['auto_block_groups'] and chat_jid.endswith('@g.us'):
+        return 'envio automático desativado em grupos'
+    if len(body) > settings['auto_max_chars']:
+        return f"texto acima de {settings['auto_max_chars']} caracteres"
+    if settings['auto_block_links'] and LINK.search(body):
+        return 'mensagens com link exigem aprovação'
+    with store.connect() as db:
+        recent = db.execute("SELECT COUNT(*) FROM send_requests WHERE agent_id = ? AND chat_jid = ? AND status IN ('sending', 'sent', 'unknown') AND updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')", (agent_id, chat_jid)).fetchone()[0]
+    if recent >= settings['auto_max_per_hour']:
+        return f"limite de {settings['auto_max_per_hour']} envios automáticos por hora nesta conversa"
+    if settings['auto_suspicious_hours']:
+        flags = injection.chat_flags(messages_db, chat_jid, settings['auto_suspicious_hours'])
+        if flags:
+            return 'mensagem suspeita recebida nesta conversa (' + ', '.join(flags) + ')'
+    return None
+
+
+def panic(store, agent_id: str, via: str) -> dict:
+    """Botão de pânico: pausa o agente (token para de funcionar, permissões preservadas) e recusa pendências.
+    Reversível em Agentes → Reativar acesso, sem trocar o token."""
+    with store.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        if not db.execute('SELECT 1 FROM agents WHERE id = ?', (agent_id,)).fetchone():
+            raise ValueError('Agente não encontrado')
+        paused = db.execute('UPDATE agents SET paused = 1 WHERE id = ? AND paused = 0', (agent_id,)).rowcount
+        sends = db.execute(f"UPDATE send_requests SET status = 'rejected', updated_at = {NOW} WHERE agent_id = ? AND status = 'pending'", (agent_id,)).rowcount
+        requests = db.execute(f"UPDATE access_requests SET status = 'rejected', decided_via = ?, decided_at = {NOW} WHERE agent_id = ? AND status = 'pending'", (via, agent_id)).rowcount
+        db.execute("INSERT INTO audit_events (actor, action, target, status) VALUES (?, 'agent.panic', ?, 'success')", (via, agent_id))
+    return {'paused': bool(paused), 'rejected_sends': sends, 'rejected_requests': requests}
+
 
 def notification_text(row: dict, auto_send: bool) -> tuple[str, str]:
     """Monta o texto a partir do banco; o motivo do agente é escapado, truncado e rotulado."""
@@ -262,6 +331,7 @@ async def worker(store, messages_db: Path, notifier=None, interval: float = 2.0)
     """Expira pedidos antigos e notifica os novos. Reinício reenvia notificações pendentes."""
     notifier = notifier or DesktopNotifier()
     tasks: dict[str, asyncio.Task] = {}
+    activity = Activity(store, messages_db, notifier)
     with suppress(sqlite3.Error), store.connect() as db:
         db.execute("UPDATE access_requests SET notified_at = NULL WHERE status = 'pending'")
     try:
@@ -281,11 +351,87 @@ async def worker(store, messages_db: Path, notifier=None, interval: float = 2.0)
                             claimed = db.execute(f"UPDATE access_requests SET notified_at = {NOW} WHERE id = ? AND notified_at IS NULL", (row['id'],)).rowcount
                         if claimed:
                             tasks[row['id']] = asyncio.create_task(_notify(store, notifier, row, settings))
+                activity.tick(settings['notify_activity'] and notifier.available())
             await asyncio.sleep(interval)
     finally:
         for task in tasks.values():
             task.cancel()
         await asyncio.gather(*tasks.values(), return_exceptions=True)
+        await activity.close()
+
+
+class Activity:
+    """Uma notificação por agente, substituída no lugar (mesmo ID), resumindo envios automáticos
+    e pendências, com o botão de pânico. Evita uma notificação por mensagem."""
+
+    def __init__(self, store, messages_db: Path, notifier):
+        self.store, self.messages_db, self.notifier = store, messages_db, notifier
+        self.state: dict[str, dict] = {}
+        with store.connect() as db:
+            self.last_audit = db.execute('SELECT COALESCE(MAX(id), 0) FROM audit_events').fetchone()[0]
+
+    def tick(self, enabled: bool) -> None:
+        with self.store.connect() as db:
+            names = dict(db.execute('SELECT id, name FROM agents'))
+            events = db.execute("SELECT e.id, e.actor, r.chat_jid, r.body FROM audit_events e JOIN send_requests r ON r.id = e.target WHERE e.id > ? AND e.action = 'send.approve' ORDER BY e.id", (self.last_audit,)).fetchall()
+            pending = dict(db.execute("SELECT agent_id, COUNT(*) FROM send_requests WHERE status = 'pending' AND agent_id IS NOT NULL GROUP BY agent_id"))
+        if events:
+            self.last_audit = events[-1][0]
+        changed = set()
+        for _, actor, jid, body in events:
+            if actor in names:  # aprovado pelo próprio agente = envio automático
+                entry = self.entry(actor)
+                entry['sent'] += 1
+                entry['last'] = (jid, body)
+                changed.add(actor)
+        for agent, count in pending.items():
+            entry = self.entry(agent)
+            if count > entry['pending']:
+                changed.add(agent)
+            entry['pending'] = count
+        for agent, entry in self.state.items():
+            if agent not in pending:
+                entry['pending'] = 0
+        if enabled:
+            for agent in changed:
+                self.show(agent, names.get(agent, 'Agente'))
+
+    def entry(self, agent: str) -> dict:
+        return self.state.setdefault(agent, {'sent': 0, 'pending': 0, 'last': None, 'id': None, 'task': None})
+
+    def show(self, agent: str, name: str, final: bool = False) -> None:
+        entry = self.entry(agent)
+        if entry['task'] and not entry['task'].done() and entry['task'] is not asyncio.current_task():
+            entry['task'].cancel()  # um único processo escutando o botão por agente
+        if final:
+            title, body = f'{name} pausado', 'Acesso suspenso e pendências recusadas. Para liberar de novo: Agentes → Reativar acesso.'
+        else:
+            title = f"{name}: {entry['sent']} envio(s) automático(s)" if entry['sent'] else f'{name}: envios aguardando aprovação'
+            lines = []
+            if entry['last']:
+                jid, text = entry['last']
+                chat = chat_names(self.messages_db, {jid}).get(jid) or jid
+                lines.append(f"Último → {html.escape(chat)}: «{html.escape(' '.join(text.split())[:80])}»")
+            if entry['pending']:
+                lines.append(f"{entry['pending']} envio(s) aguardando aprovação no painel")
+            body = '\n'.join(lines) or 'Sem detalhes.'
+        entry['task'] = asyncio.create_task(self.run(agent, name, title, body, () if final else ('block=Pausar agente',)))
+
+    async def run(self, agent: str, name: str, title: str, body: str, actions: tuple) -> None:
+        entry = self.entry(agent)
+        answer = await self.notifier.show(title, body, entry['id'], lambda nid: entry.update(id=nid), actions)
+        if answer == 'block':
+            await asyncio.to_thread(panic, self.store, agent, 'notification')
+            entry.update(sent=0, pending=0, last=None)
+            self.show(agent, name, final=True)
+        elif actions:
+            entry.update(sent=0, last=None)  # notificação fechada: próxima contagem recomeça
+
+    async def close(self) -> None:
+        tasks = [entry['task'] for entry in self.state.values() if entry['task']]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _notify(store, notifier, row: dict, settings: dict) -> None:
