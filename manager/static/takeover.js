@@ -131,9 +131,24 @@
     input.rows = 2; input.maxLength = 4000; input.placeholder = 'Ex.: cobramos 80 R$ a modelagem e 9 R$ por peça; entrega sexta';
     input.setAttribute('aria-label', 'Escrever instrução');
     Object.assign(input.style, {flex: '1', minHeight: '44px', boxSizing: 'border-box', resize: 'vertical', font: 'inherit', padding: '10px', border: '1px solid #cad7cc', borderRadius: '8px'});
-    const mic = el('button', 'quiet', '🎤'); mic.type = 'button'; mic.setAttribute('aria-label', 'Gravar instrução por áudio');
+    // botão redondo no estilo do WhatsApp: microfone branco sobre verde; gravando, quadrado sobre vermelho
+    const MIC_PATH = 'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zm-7 9h2a5 5 0 0 0 10 0h2a7 7 0 0 1-6 6.9V21h-2v-2.1A7 7 0 0 1 5 12z';
+    const STOP_PATH = 'M7 7h10v10H7z';
+    const mic = el('button'); mic.type = 'button';
+    const micSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    micSvg.setAttribute('viewBox', '0 0 24 24'); micSvg.setAttribute('aria-hidden', 'true'); micSvg.setAttribute('width', '22'); micSvg.setAttribute('height', '22');
+    const micPath = document.createElementNS('http://www.w3.org/2000/svg', 'path'); micPath.setAttribute('fill', 'currentColor');
+    micSvg.append(micPath); mic.append(micSvg);
+    function micState(recording) {
+      micPath.setAttribute('d', recording ? STOP_PATH : MIC_PATH);
+      mic.setAttribute('aria-label', recording ? 'Parar e enviar áudio' : 'Gravar instrução por áudio');
+      mic.title = mic.getAttribute('aria-label');
+      Object.assign(mic.style, {background: recording ? '#d93025' : '#00a884', color: '#fff'});
+    }
     const sendNote = el('button', '', 'Enviar'); sendNote.type = 'submit';
-    for (const b of [mic, sendNote]) Object.assign(b.style, {width: 'auto', margin: '0', minHeight: '44px'});
+    Object.assign(sendNote.style, {width: 'auto', margin: '0', minHeight: '44px'});
+    Object.assign(mic.style, {width: '44px', height: '44px', minWidth: '44px', margin: '0', padding: '0', border: '0', borderRadius: '50%', display: 'grid', placeItems: 'center', flexShrink: '0'});
+    micState(false);
     composer.append(input, mic, sendNote);
     const notesStatus = el('p', 'sheet-note'); notesStatus.setAttribute('role', 'status');
     notes.append(el('div', 'sheet-grip'), notesHead, notesHelp, thread, composer, notesStatus);
@@ -201,7 +216,7 @@
         recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
         recorder.onstop = async () => {
           stream.getTracks().forEach((t) => t.stop());
-          mic.textContent = '🎤'; notesStatus.textContent = 'Enviando áudio…';
+          micState(false); notesStatus.textContent = 'Enviando áudio…';
           const blob = new Blob(chunks, {type: (recorder.mimeType || 'audio/webm')});
           const form = new FormData(); form.append('chat_jid', notesChat.jid); form.append('file', blob, 'instrucao');
           try {
@@ -210,7 +225,7 @@
             notesStatus.textContent = 'Áudio enviado; transcrevendo…'; loadNotes();
           } catch (error) { notesStatus.textContent = error.message; }
         };
-        recorder.start(); mic.textContent = '⏹'; notesStatus.textContent = 'Gravando… toque em ⏹ para enviar.';
+        recorder.start(); micState(true); notesStatus.textContent = 'Gravando… toque no botão vermelho para enviar.';
       } catch (_) { notesStatus.textContent = 'Permita o uso do microfone para gravar.'; }
     });
     notes.addEventListener('close', () => { if (recorder && recorder.state === 'recording') recorder.stop(); clearTimeout(notesTimer); });
