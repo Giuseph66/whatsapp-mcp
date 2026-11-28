@@ -44,6 +44,17 @@ def test_login_page_serves_its_assets_without_auth(setup):
     assert client.get('/static/nope.css').status_code == 404
 
 
+def test_login_email_ignores_case_and_outer_spaces(setup):
+    module, client = setup
+    module.ensure_admin()
+    with module.agent_store().connect() as db:
+        db.execute("UPDATE admin_users SET username = 'Pessoa@Example.COM'")
+    assert client.post('/login', headers={'origin': module.ORIGIN}, data={'username': '  PESSOA@example.com  ', 'password': 'incorrect'}, follow_redirects=False).headers['location'] == '/?erro=1'
+    response = client.post('/login', headers={'origin': module.ORIGIN}, data={'username': '  PESSOA@example.com  ', 'password': module.PASSWORD}, follow_redirects=False)
+    assert response.headers['location'] == '/'
+    assert client.get('/api/status').status_code == 200
+
+
 def test_metrics_read_real_data(setup):
     module, client = setup
     with sqlite3.connect(module.STORE / 'messages.db') as db:

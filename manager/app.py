@@ -41,7 +41,7 @@ STORE = Path(os.environ.get('MANAGER_DATA_DIR', ROOT / 'whatsapp-bridge' / 'stor
 STATIC = Path(__file__).parent / 'static'
 PORT = int(os.environ.get('MANAGER_PORT', '8765'))
 ORIGIN = f'http://127.0.0.1:{PORT}'
-USERNAME = os.environ.get('MANAGER_USERNAME', 'admin')
+USERNAME = os.environ.get('MANAGER_USERNAME', 'admin').strip().lower()
 PASSWORD = os.environ.get('MANAGER_PASSWORD', '')
 SESSION_LIFETIME = 30 * 24 * 3600
 if len(PASSWORD) < 24:
@@ -117,9 +117,10 @@ def ensure_admin() -> None:
 def valid_admin(username: str, password: str) -> bool:
     if len(username) > 100 or len(password) > 256:
         return False
+    username = username.strip().lower()
     ensure_admin()
     with agent_store().connect() as db:
-        row = db.execute('SELECT salt, password_hash FROM admin_users WHERE username = ?', (username,)).fetchone()
+        row = db.execute('SELECT salt, password_hash FROM admin_users WHERE username = ? COLLATE NOCASE', (username,)).fetchone()
     salt, expected = row if row else (b'\0' * 16, b'\0' * 32)
     return hmac.compare_digest(password_digest(password, salt), expected) and row is not None
 
