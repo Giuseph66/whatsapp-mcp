@@ -330,11 +330,11 @@ async def chats(request: Request) -> Response:
         if len(query) > 200 or not 0 <= page <= 10000:
             raise ValueError()
         kind = request.query_params.get('kind', '')
-        if kind not in ('', 'group'):
+        if kind not in ('', 'group', 'direct'):  # direct = conversas individuais (sem grupos, canais e status)
             raise ValueError()
         with closing(open_messages()) as db:
             db.row_factory = sqlite3.Row
-            rows = db.execute("SELECT jid, name, last_message_time FROM chats WHERE (? = '' OR jid LIKE '%@g.us') AND (instr(lower(coalesce(name, '')), lower(?)) > 0 OR instr(jid, ?) > 0) ORDER BY last_message_time DESC, jid LIMIT 50 OFFSET ?", (kind, query, query, page * 50)).fetchall()
+            rows = db.execute("SELECT jid, name, last_message_time FROM chats WHERE (? = '' OR (? = 'group' AND jid LIKE '%@g.us') OR (? = 'direct' AND (jid LIKE '%@s.whatsapp.net' OR jid LIKE '%@lid'))) AND (instr(lower(coalesce(name, '')), lower(?)) > 0 OR instr(jid, ?) > 0) ORDER BY last_message_time DESC, jid LIMIT 50 OFFSET ?", (kind, kind, kind, query, query, page * 50)).fetchall()
             return JSONResponse({'chats': [dict(row) for row in rows]})
     except ValueError:
         return JSONResponse({'error': 'Filtro inválido'}, status_code=400)

@@ -83,6 +83,32 @@
     const conversation = view.querySelector('.conversation'), head = conversation.querySelector('.viewer-title');
     const isGroup = () => { const c = savedChat(); return !!(c && c.jid && c.jid.endsWith('@g.us')); };
 
+    // --- seletor Conversas | Grupos: só muda o que a lista exibe (app.js lê a escolha salva) ---
+    const listKind = () => { try { return localStorage.getItem('chatListKind') === 'group' ? 'group' : 'direct'; } catch (_) { return 'direct'; } };
+    const kindBar = el('div', 'list-kind');
+    kindBar.setAttribute('role', 'radiogroup');
+    kindBar.setAttribute('aria-label', 'Exibir na lista');
+    for (const [value, label] of [['direct', 'Conversas'], ['group', 'Grupos']]) {
+      const b = el('button', null, label);
+      b.type = 'button';
+      b.dataset.kind = value;
+      b.setAttribute('role', 'radio');
+      b.addEventListener('click', () => {
+        if (listKind() === value) return;
+        try { localStorage.setItem('chatListKind', value); } catch (_) {}
+        syncKind();
+        $('chat-search').dispatchEvent(new Event('input')); // app.js volta à 1ª página e recarrega
+      });
+      kindBar.append(b);
+    }
+    function syncKind() {
+      const current = listKind();
+      for (const b of kindBar.children) b.setAttribute('aria-checked', String(b.dataset.kind === current));
+      $('chat-search').placeholder = current === 'group' ? 'Buscar grupo' : 'Buscar nome ou número';
+    }
+    view.querySelector('.conversation-list .viewer-title h2').after(kindBar);
+    syncKind();
+
     // --- cabeçalho: voltar + avatar + nome/número | buscar e filtrar ---
     const back = iconButton('back', 'Voltar para as conversas', 'conv-back');
     const avatar = el('span', 'avatar');
@@ -193,7 +219,7 @@
         if (nameNode) nameNode.textContent += ' (você)';
       }
       const pin = list.querySelector(':scope > .self-pin');
-      if ($('chat-search').value.trim()) { if (pin) pin.remove(); return; }
+      if ($('chat-search').value.trim() || listKind() !== 'direct') { if (pin) pin.remove(); return; } // "Você" só na aba Conversas
       if (pin && pin === list.firstElementChild) return; // evita laço com o observador
       if (pin) pin.remove();
       const row = el('button', 'chat-row self-pin');

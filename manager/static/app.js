@@ -66,7 +66,7 @@ function initChats() {
   }
   async function loadChats() {
     try {
-      const data = await fetchJson('/api/chats?' + new URLSearchParams({q: chatSearch.value, page: chatPage}));
+      const data = await fetchJson('/api/chats?' + new URLSearchParams({q: chatSearch.value, page: chatPage, kind: (() => { try { return localStorage.getItem('chatListKind') || 'direct'; } catch (_) { return 'direct'; } })()})); // seletor Conversas/Grupos (views.js)
       list.replaceChildren();
       if (!data.chats.length) { const p = document.createElement('p'); p.className = 'empty'; p.textContent = 'Nenhuma conversa encontrada.'; list.append(p); }
       for (const chat of data.chats) {

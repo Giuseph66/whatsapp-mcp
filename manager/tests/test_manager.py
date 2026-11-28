@@ -145,6 +145,19 @@ def test_audit_endpoint_requires_login_and_filters(setup):
     client.post('/login', headers={'origin': module.ORIGIN}, data={'password': module.PASSWORD})
     data = client.get('/api/activity', params={'status': 'success'}).json()
     assert [event['request_id'] for event in data['calls']] == ['req-1']
+def test_chat_list_filters_direct_conversations_or_groups(setup):
+    module, client = setup
+    with sqlite3.connect(module.STORE / 'messages.db') as db:
+        db.execute('CREATE TABLE chats (jid TEXT, name TEXT, last_message_time TEXT)')
+        db.executemany('INSERT INTO chats VALUES (?, ?, ?)', [('1@s.whatsapp.net', 'Pessoa', '2026-11-27'), ('9@lid', 'Pessoa LID', '2026-11-27'), ('5-6@g.us', 'Grupo', '2026-11-26'), ('1@newsletter', 'Canal', '2026-11-25'), ('status@broadcast', 'Status', '2026-11-24')])
+    client.post('/login', headers={'origin': module.ORIGIN}, data={'password': module.PASSWORD})
+    jids = lambda kind: sorted(row['jid'] for row in client.get('/api/chats', params={'kind': kind}).json()['chats'])
+    assert jids('direct') == ['1@s.whatsapp.net', '9@lid']
+    assert jids('group') == ['5-6@g.us']
+    assert len(jids('')) == 5
+    assert client.get('/api/chats', params={'kind': 'outro'}).status_code == 400
+
+
     assert any(event['action'] == 'agent.create' for event in data['admin'])
     assert client.get('/api/activity?status=invalid').status_code == 400
 
