@@ -1,0 +1,319 @@
+/*
+ * Menu lateral (drawer) e barra superior do mobile (acesso rápido, navegação, rodapé). Carregado depois de app.css.
+ * Só vale até 650px; acima disso a barra lateral fixa de sempre continua igual.
+ * Substitui o "☰ Menu" colapsável antigo (.mobile-nav-toggle) no mobile.
+ * Cores: texto >= 4.5:1 nos dois temas. Os tokens --meter-track/--tone-* também servem aos medidores da Visão geral.
+ */
+
+:root {
+  --meter-track: #dfe7e1;
+  --tone-ok: #287456;
+  --tone-warn: #b45309;
+  --tone-bad: #b42318;
+  --badge-ink: #fff;
+  --tile-bg: #f1f6f2;
+  --drawer-muted: #566a60;
+  --scrim: rgb(14 24 19 / .5);
+}
+
+[data-theme=dark] {
+  --meter-track: #2f4036;
+  --tone-ok: #84c5a1;
+  --tone-warn: #e8b04b;
+  --tone-bad: #f4a29a;
+  --badge-ink: #1d1210;
+  --tile-bg: #233d2d;
+  --drawer-muted: #b6c5ba;
+  --scrim: rgb(0 0 0 / .62);
+}
+
+/* Fora do mobile nada disso aparece. */
+.topbar,
+.drawer-backdrop,
+.drawer-close,
+.drawer-quick,
+.drawer-foot { display: none; }
+
+@media (max-width: 650px) {
+  /* ---------- barra superior ---------- */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 56px;
+    padding: 0 10px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .topbar-menu {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    padding: 0;
+    color: var(--ink);
+    background: none;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+
+  .burger,
+  .burger::before,
+  .burger::after {
+    display: block;
+    width: 18px;
+    height: 2px;
+    background: currentColor;
+    border-radius: 2px;
+  }
+  .burger { position: relative; }
+  .burger::before,
+  .burger::after { content: ""; position: absolute; left: 0; }
+  .burger::before { top: -6px; }
+  .burger::after { top: 6px; }
+
+  .topbar-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font: 500 20px Georgia, serif;
+    letter-spacing: -.02em;
+    color: var(--ink);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .topbar-pending,
+  .topbar-conn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 44px;
+    height: 44px;
+    padding: 0 10px;
+    color: var(--ink);
+    text-decoration: none;
+    font-weight: 700;
+    border-radius: 10px;
+  }
+  .topbar-pending { background: var(--tone-bad); color: var(--badge-ink); }
+  .topbar-pending[hidden] { display: none; }
+
+  .tone-dot {
+    display: inline-block;
+    flex: none;
+    width: 12px;
+    height: 12px;
+    background: var(--drawer-muted);
+    border-radius: 50%;
+  }
+  [data-tone=ok] > .tone-dot, .tone-dot[data-tone=ok] { background: var(--tone-ok); }
+  [data-tone=warn] > .tone-dot, .tone-dot[data-tone=warn] { background: var(--tone-warn); }
+  [data-tone=bad] > .tone-dot, .tone-dot[data-tone=bad] { background: var(--tone-bad); }
+
+  /* ---------- fundo escurecido ---------- */
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: block;
+    background: var(--scrim);
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity .2s ease-out, visibility 0s .2s;
+  }
+  body.drawer-open { overflow: hidden; }
+  body.drawer-open .drawer-backdrop { opacity: 1; visibility: visible; transition: opacity .2s ease-out; }
+
+  /* ---------- o drawer (reaproveita o <aside>) ---------- */
+  .shell > aside {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    width: min(88vw, 340px);
+    padding: 18px 16px 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--surface);
+    border-right: 1px solid var(--line);
+    box-shadow: 0 0 40px rgb(0 0 0 / .25);
+    transform: translateX(-104%);
+    visibility: hidden;
+    transition: transform .22s cubic-bezier(.25, 1, .5, 1), visibility 0s .22s;
+  }
+  body.drawer-open .shell > aside { transform: none; visibility: visible; transition: transform .22s cubic-bezier(.25, 1, .5, 1); }
+
+  /* neutraliza o menu colapsável antigo */
+  .shell > aside .mobile-nav-toggle,
+  .shell > aside .theme-toggle,
+  .shell > aside .sidebar-bottom,
+  .shell > aside nav #nav-settings { display: none !important; }
+  .shell > aside nav { display: flex !important; flex-direction: column; flex-wrap: nowrap; gap: 2px; margin: 0; order: 4; }
+
+  .shell > aside .identity { order: 0; display: flex; margin: 0 0 18px; padding-right: 52px; }
+  .shell > aside .identity > div:last-child { font-size: 15px; }
+  .shell > aside .identity small { font-size: 11px; color: var(--drawer-muted); }
+
+  .drawer-close {
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    padding: 0;
+    font-size: 20px;
+    line-height: 1;
+    color: var(--ink);
+    background: none;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+
+  .drawer-section-label,
+  .shell > aside .nav-label {
+    margin: 0 0 8px;
+    font-size: 11px;
+    letter-spacing: .12em;
+    font-weight: 700;
+    color: var(--drawer-muted);
+  }
+  .shell > aside .nav-label { display: block; order: 3; margin-top: 20px; }
+
+  /* ---------- acesso rápido ---------- */
+  .drawer-quick { order: 2; display: block; margin-top: 4px; }
+  .quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .quick-tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-height: 72px;
+    padding: 12px;
+    color: var(--ink);
+    text-decoration: none;
+    background: var(--tile-bg);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+  }
+  .quick-tile > span:first-child { font-size: 18px; color: var(--tone-ok); }
+  .quick-tile strong { font-size: 14px; }
+  .quick-tile small { font-size: 12px; color: var(--drawer-muted); }
+  .quick-tile[aria-current=page] { border-color: var(--tone-ok); }
+  .quick-badge {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    min-width: 22px;
+    padding: 2px 6px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 18px;
+    text-align: center;
+    color: var(--badge-ink);
+    background: var(--tone-bad);
+    border-radius: 11px;
+  }
+  .quick-badge[hidden] { display: none; }
+
+  /* ---------- navegação ---------- */
+  .shell > aside nav a {
+    min-height: 44px;
+    align-items: center;
+    padding: 10px 12px;
+    font-size: 15px;
+    white-space: normal;
+    color: var(--drawer-muted);
+  }
+  .shell > aside nav a { justify-content: flex-start; }
+  .shell > aside nav a span { width: 22px; font-size: 17px; text-align: center; }
+  .shell > aside nav a[aria-current=page] { color: var(--ink); }
+
+  /* ---------- rodapé: perfil, configurações, tema, sair ---------- */
+  /* fixo no fim do drawer: Sair nunca fica escondido atrás da rolagem */
+  .drawer-foot {
+    order: 9;
+    position: sticky;
+    bottom: 0;
+    display: block;
+    margin: auto -16px 0;
+    padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+    background: var(--surface);
+    border-top: 1px solid var(--line);
+  }
+  .drawer-foot-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .drawer-foot-row .drawer-item { font-size: 14px; gap: 8px; padding: 10px 8px; }
+  .drawer-foot-row .drawer-item > span:first-child { width: 18px; }
+
+  .drawer-profile { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; padding: 4px 12px; color: var(--ink); }
+  .drawer-profile .avatar {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 36px;
+    height: 36px;
+    font: 700 16px Georgia, serif;
+    color: #fff;
+    background: #276b50;
+    border-radius: 50%;
+  }
+  .drawer-profile strong, .drawer-profile small { display: block; }
+  .drawer-profile small { font-size: 12px; color: var(--drawer-muted); }
+
+  .drawer-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 44px;
+    margin: 0;
+    padding: 10px 12px;
+    font: 700 15px 'Trebuchet MS', sans-serif;
+    text-align: left;
+    text-decoration: none;
+    color: var(--drawer-muted);
+    background: none;
+    border: 0;
+    border-radius: 8px;
+  }
+  .drawer-item > span:first-child { width: 22px; font-size: 17px; text-align: center; }
+  .drawer-item[aria-current=page] { color: var(--ink); background: var(--tile-bg); }
+  .drawer-foot form { margin: 0; }
+  .drawer-logout { margin-top: 4px; color: var(--tone-bad); border: 1px solid var(--line); }
+
+  .topbar-menu:focus-visible,
+  .topbar-pending:focus-visible,
+  .topbar-conn:focus-visible,
+  .drawer-close:focus-visible,
+  .quick-tile:focus-visible,
+  .drawer-item:focus-visible,
+  .shell > aside nav a:focus-visible {
+    outline: 3px solid var(--tone-ok);
+    outline-offset: 2px;
+  }
+
+  /* o Sair agora vive no rodapé do drawer */
+  .workspace header form[action="/logout"] { display: none; }
+}
+
+@media (max-width: 650px) and (max-height: 700px) {
+  .drawer-profile { display: none; }
+}
+
+@media (max-width: 650px) and (prefers-reduced-motion: reduce) {
+  .shell > aside,
+  .drawer-backdrop { transition: none; }
+}

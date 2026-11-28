@@ -2,6 +2,7 @@
 import re
 import sqlite3
 import uuid
+from datetime import datetime, timezone
 from contextlib import closing
 from pathlib import Path
 
@@ -31,7 +32,7 @@ class Catalog:
                 sources += " UNION ALL SELECT their_jid AS jid, coalesce(nullif(full_name,''),nullif(push_name,''),nullif(first_name,''),nullif(business_name,''),'') AS name FROM wa.whatsmeow_contacts WHERE their_jid LIKE '%@s.whatsapp.net' OR their_jid LIKE '%@lid'"
             sql = """WITH all_contacts AS (""" + sources + """), contacts AS (SELECT jid, max(name) AS name FROM all_contacts GROUP BY jid)
                 SELECT c.jid, c.name, coalesce(p.category, 'unclassified') AS category,
-                       coalesce(p.notes, '') AS notes, coalesce(p.tags, '') AS tags
+                       coalesce(p.notes, '') AS notes, coalesce(p.tags, '') AS tags, coalesce(p.auto_transcribe, 0) AS auto_transcribe
                 FROM contacts c LEFT JOIN ctl.contact_profiles p ON p.chat_jid = c.jid
                 WHERE (instr(lower(c.name), lower(?)) > 0 OR instr(c.name, ?) > 0 OR instr(c.jid, ?) > 0)"""
             params = [query, query, query]
@@ -42,13 +43,26 @@ class Catalog:
             params.extend([limit, page * limit])
             return [dict(row) for row in db.execute(sql, params).fetchall()]
 
-    def update_contact(self, jid: str, category: str, notes: str, tags: str) -> None:
+    def update_contact(self, jid: str, category: str, notes: str, tags: str, auto_transcribe: bool | None = None) -> None:
         if not isinstance(jid, str) or len(jid) > 120 or not JID.fullmatch(jid) or jid.endswith('@g.us'):
             raise ValueError('Contato inválido')
         if category not in ('unclassified', 'personal', 'professional') or not isinstance(notes, str) or len(notes) > 4000 or not isinstance(tags, str) or len(tags) > 400:
             raise ValueError('Dados inválidos')
+        if auto_transcribe is not None and type(auto_transcribe) is not bool:
+            raise ValueError('Configuração inválida')
+        latest = 0
+        if auto_transcribe:
+            with closing(sqlite3.connect(self.messages.resolve().as_uri() + '?mode=ro', uri=True)) as source:
+                latest = source.execute('SELECT COALESCE(MAX(rowid),0) FROM messages WHERE chat_jid=?', (jid,)).fetchone()[0]
         with self.store.connect() as db:
+            current = db.execute('SELECT auto_transcribe FROM contact_profiles WHERE chat_jid=?', (jid,)).fetchone()
             db.execute('INSERT INTO contact_profiles(chat_jid,category,notes,tags) VALUES (?,?,?,?) ON CONFLICT(chat_jid) DO UPDATE SET category=excluded.category,notes=excluded.notes,tags=excluded.tags', (jid, category, notes, tags))
+            if auto_transcribe is not None:
+                if auto_transcribe and not (current and current[0]):
+                    db.execute('UPDATE contact_profiles SET auto_transcribe=1,auto_after_rowid=?,auto_since=? WHERE chat_jid=?', (latest, datetime.now(timezone.utc).isoformat(), jid))
+                elif not auto_transcribe:
+                    db.execute('UPDATE contact_profiles SET auto_transcribe=0 WHERE chat_jid=?', (jid,))
+                    db.execute("DELETE FROM transcriptions WHERE chat_jid=? AND status='pending' AND origin='automatic'", (jid,))
             db.execute("INSERT INTO audit_events(actor,action,chat_jid,status) VALUES ('admin','contact.update',?,'success')", (jid,))
 
     def projects(self) -> list[dict]:

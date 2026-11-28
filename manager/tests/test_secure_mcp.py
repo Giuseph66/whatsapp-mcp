@@ -54,7 +54,7 @@ async def test_stdio_protocol(tmp_path):
     async with stdio_client(parameters) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
-            assert {tool.name for tool in (await session.list_tools()).tools} == {'list_chats', 'list_messages', 'send_message', 'download_media', 'send_file', 'send_audio_message', 'send_image', 'send_document', 'send_video', 'transcribe_audio', 'get_audio_transcription', 'search_transcriptions', 'get_project_conversations', 'get_client_context', 'list_contacts', 'search_contacts', 'list_groups', 'get_connection_status', 'get_chat', 'search_messages', 'get_conversation_by_date_range', 'get_message_context', 'get_unread_messages', 'list_projects'}
+            assert {tool.name for tool in (await session.list_tools()).tools} == {'list_chats', 'list_messages', 'send_message', 'download_media', 'send_file', 'send_audio_message', 'send_image', 'send_document', 'send_video', 'transcribe_audio', 'get_audio_transcription', 'search_transcriptions', 'get_project_conversations', 'get_client_context', 'list_contacts', 'search_contacts', 'list_groups', 'get_connection_status', 'get_chat', 'search_messages', 'get_conversation_by_date_range', 'get_message_context', 'get_unread_messages', 'list_projects', 'view_media', 'request_access', 'get_access_request'}
             response = await session.call_tool('list_messages', {'chat_jid': chat})
             assert not response.isError
             assert response.structuredContent['result'][0]['content'] == 'teste'
@@ -156,3 +156,21 @@ def test_date_only_end_is_inclusive_and_read_marker_is_distinct(tmp_path):
     with sqlite3.connect(path) as db: db.execute('UPDATE chats SET last_read_time=? WHERE jid=?',('2026-11-27T02:00:00Z',jid))
     unread = svc.unread(jid)
     assert unread['available'] is True and {x['id'] for x in unread['messages']} == {'2','4'}
+
+
+@pytest.mark.asyncio
+async def test_preview_requires_permission_and_returns_bounded_image(tmp_path, monkeypatch):
+    import io
+    store = secure.AccessStore(tmp_path / 'manager.db')
+    agent, token = store.create_agent('Agent')
+    jid='123@s.whatsapp.net'
+    svc=secure.SecureService(store,token,tmp_path/'messages.db')
+    with pytest.raises(PermissionError): await svc.preview_media(jid,'IMG1')
+    store.grant(agent,'read_media',jid)
+    ppm=b'P6\n2 2\n255\n'+bytes([255,0,0]*4)
+    async def fake_open(self, chat, mid): return io.BytesIO(ppm),'image','image/png','x.png',len(ppm)
+    monkeypatch.setattr(secure.MediaService,'open',fake_open)
+    image=await svc.preview_media(jid,'IMG1',64)
+    assert image.data.startswith(b'\xff\xd8') and len(image.data)<2*1024*1024
+    with pytest.raises(PermissionError): await svc.preview_media('456@s.whatsapp.net','IMG1')
+    with pytest.raises(ValueError): await svc.preview_media(jid,'IMG1',9999)

@@ -2,6 +2,8 @@
 import os
 import hashlib
 import base64
+import tempfile
+import subprocess
 import asyncio
 import sqlite3
 import time
@@ -10,7 +12,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Image
 
 from access import AccessStore
 from media import MediaService, MESSAGE_ID
@@ -18,11 +20,15 @@ from catalog import Catalog
 import outbound
 import httpx
 import transcriptions
+import media_preview
+import sending
+import access_requests
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = Path(os.environ.get('MANAGER_DATA_DIR', ROOT / 'whatsapp-bridge' / 'store'))
 mcp = FastMCP('WhatsApp Manager', stateless_http=True, json_response=True, streamable_http_path='/mcp')
 service = None
+SENDER = None  # substituível em testes; padrão: bridge local
 
 
 class SecureService:
@@ -243,6 +249,53 @@ class SecureService:
             with self.access.connect() as db:
                 db.execute('INSERT INTO mcp_calls (request_id, agent_id, tool, chat_jid, duration_ms, status) VALUES (?, ?, ?, ?, ?, ?)', (str(uuid.uuid4()), agent, 'transcribe_audio' if enqueue else 'get_audio_transcription', chat_jid if isinstance(chat_jid, str) and len(chat_jid) <= 120 else None, int((time.monotonic() - started) * 1000), status))
 
+    async def preview_media(self, chat_jid: str, message_id: str, max_dimension: int = 1024) -> Image:
+        started = time.monotonic()
+        agent, status, count = self.access.authenticate(self.token), 'error', 0
+        try:
+            if not agent or not self.access.allowed(agent, 'read_media', chat_jid):
+                status = 'denied'
+                raise PermissionError('Acesso não autorizado')
+            try:
+                media_preview.validate_max_dimension(max_dimension)
+            except media_preview.PreviewError:
+                raise ValueError('Dimensão inválida') from None
+            source, kind, mime, _, size = await MediaService(self.messages.parent).open(chat_jid, message_id)
+            with source:
+                if kind not in ('image', 'sticker', 'video') or mime == 'application/octet-stream' or size > 20 * 1024 * 1024:
+                    raise ValueError('Mídia não suportada ou excede 20 MiB')
+                with tempfile.TemporaryDirectory(prefix='preview-', dir=self.messages.parent) as directory:
+                    path = Path(directory) / 'source.bin'
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    with os.fdopen(fd, 'wb') as output:
+                        remaining = 20 * 1024 * 1024 + 1
+                        while remaining:
+                            chunk = source.read(min(64 * 1024, remaining))
+                            if not chunk:
+                                break
+                            output.write(chunk)
+                            remaining -= len(chunk)
+                        if remaining == 0:
+                            raise ValueError('Mídia excede 20 MiB')
+                    destination = Path(directory) / 'preview.jpg'
+                    command = media_preview.ffmpeg_command(path, destination, max_dimension)
+                    command[1:1] = ['-nostdin', '-protocol_whitelist', 'file,pipe']
+                    try:
+                        result = await asyncio.to_thread(subprocess.run, command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
+                    except (OSError, subprocess.SubprocessError):
+                        raise ValueError('Não foi possível gerar a prévia') from None
+                    if result.returncode or not destination.is_file() or destination.stat().st_size > 2 * 1024 * 1024:
+                        raise ValueError('Não foi possível gerar a prévia')
+                    data, format_name = destination.read_bytes(), 'jpeg'
+            if len(data) > 2 * 1024 * 1024:
+                raise ValueError('Prévia excede 2 MiB')
+            status, count = 'success', 1
+            return Image(data=data, format=format_name)
+        finally:
+            with self.access.connect() as db:
+                unique = db.execute('INSERT OR IGNORE INTO mcp_message_access VALUES (?,?,?)', (agent,chat_jid,message_id)).rowcount if count else 0
+                db.execute('INSERT INTO mcp_calls (request_id,agent_id,tool,chat_jid,result_count,new_unique_count,duration_ms,status) VALUES (?,?,?,?,?,?,?,?)', (str(uuid.uuid4()), agent, 'view_media', chat_jid if isinstance(chat_jid,str) and len(chat_jid)<=120 else None, count, unique, int((time.monotonic()-started)*1000), status))
+
     async def download_media(self, chat_jid: str, message_id: str) -> dict:
         started = time.monotonic()
         agent = self.access.authenticate(self.token)
@@ -324,6 +377,39 @@ class SecureService:
         finally:
             with self.access.connect() as db:
                 db.execute('INSERT INTO mcp_calls (request_id, agent_id, tool, chat_jid, duration_ms, status) VALUES (?, ?, ?, ?, ?, ?)', (str(uuid.uuid4()), agent, 'send_message', audit_jid, int((time.monotonic() - started) * 1000), status))
+
+    def request_access(self, chat: str, scope: str, reason: str = '') -> dict:
+        started = time.monotonic()
+        agent = self.access.authenticate(self.token)
+        status, jid = 'error', None
+        try:
+            if not agent:
+                status = 'denied'
+                raise PermissionError('Acesso não autorizado')
+            result = access_requests.create(self.access, self.messages, agent, chat, scope, reason)
+            jid, status = result.get('chat_jid'), 'success'
+            return result
+        finally:
+            with self.access.connect() as db:
+                db.execute('INSERT INTO mcp_calls (request_id, agent_id, tool, chat_jid, duration_ms, status) VALUES (?, ?, ?, ?, ?, ?)', (str(uuid.uuid4()), agent, 'request_access', jid, int((time.monotonic() - started) * 1000), status))
+
+    def access_request_status(self, request_id: str) -> dict:
+        agent = self.access.authenticate(self.token)
+        if not agent or not isinstance(request_id, str) or len(request_id) > 64:
+            raise PermissionError('Acesso não autorizado')
+        return access_requests.status_for(self.access, agent, request_id)
+
+    async def auto_send(self, chat_jid: str, result: dict) -> dict:
+        """Envia na hora quando a conversa tem send_auto (aprovação por conversa); senão segue pendente."""
+        agent = self.access.authenticate(self.token)
+        if result.get('status') != 'pending' or not agent or not self.access.allowed(agent, 'send_auto', chat_jid):
+            return result
+        sender = SENDER or (lambda *args: sending.bridge_send(self.messages.parent, *args))
+        code, final = await sending.execute(self.access, result['request_id'], 'approve', sender, actor=agent, require_auto=True)
+        if code != 200:
+            return result
+        message = {'sent': 'Enviado (conversa com envio autorizado).', 'unknown': 'Resultado incerto: confira no WhatsApp antes de repetir.'}.get(final, final)
+        return {'request_id': result['request_id'], 'status': final, 'message': message}
 
     def list_chats(self, limit: int = 50, page: int = 0) -> list[dict]:
         started = time.monotonic()
@@ -411,6 +497,12 @@ def current_service() -> SecureService:
     if service is None:
         raise RuntimeError('Servidor não inicializado')
     return service
+
+
+@mcp.tool()
+async def view_media(chat_jid: str, message_id: str, max_dimension: int = 1024) -> Image:
+    """Exibe imagem, figurinha ou primeiro quadro de vídeo autorizado, reduzido localmente."""
+    return await current_service().preview_media(chat_jid, message_id, max_dimension)
 
 
 @mcp.tool()
@@ -508,31 +600,36 @@ def get_audio_transcription(chat_jid: str, message_id: str) -> dict:
 @mcp.tool()
 async def send_file(chat_jid: str, file_path: str, caption: str = '') -> dict:
     """Solicita envio de arquivo localizado no diretório local outbox/agent-input; requer aprovação humana."""
-    return await current_service().request_file(chat_jid, file_path, outbound.classify(file_path), caption)
+    svc = current_service()
+    return await svc.auto_send(chat_jid, await svc.request_file(chat_jid, file_path, outbound.classify(file_path), caption))
 
 
 @mcp.tool()
 async def send_audio_message(chat_jid: str, file_path: str, caption: str = '') -> dict:
     """Solicita envio de áudio local autorizado; conversão Opus local e aprovação humana obrigatórias."""
-    return await current_service().request_file(chat_jid, file_path, 'audio', caption)
+    svc = current_service()
+    return await svc.auto_send(chat_jid, await svc.request_file(chat_jid, file_path, 'audio', caption))
 
 
 @mcp.tool()
 async def send_image(chat_jid: str, file_path: str, caption: str = '') -> dict:
     """Solicita envio de imagem local autorizada; requer aprovação humana."""
-    return await current_service().request_file(chat_jid, file_path, 'image', caption)
+    svc = current_service()
+    return await svc.auto_send(chat_jid, await svc.request_file(chat_jid, file_path, 'image', caption))
 
 
 @mcp.tool()
 async def send_document(chat_jid: str, file_path: str, caption: str = '') -> dict:
     """Solicita envio de documento local autorizado; requer aprovação humana."""
-    return await current_service().request_file(chat_jid, file_path, 'document', caption)
+    svc = current_service()
+    return await svc.auto_send(chat_jid, await svc.request_file(chat_jid, file_path, 'document', caption))
 
 
 @mcp.tool()
 async def send_video(chat_jid: str, file_path: str, caption: str = '') -> dict:
     """Solicita envio de vídeo local autorizado; requer aprovação humana."""
-    return await current_service().request_file(chat_jid, file_path, 'video', caption)
+    svc = current_service()
+    return await svc.auto_send(chat_jid, await svc.request_file(chat_jid, file_path, 'video', caption))
 
 
 @mcp.tool()
@@ -542,9 +639,43 @@ async def download_media(chat_jid: str, message_id: str) -> dict:
 
 
 @mcp.tool()
-def send_message(chat_jid: str, message: str) -> dict:
-    """Solicita envio de texto a conversa autorizada. Não envia: exige aprovação humana no painel."""
-    return current_service().request_send_message(chat_jid, message)
+async def send_message(chat_jid: str, message: str) -> dict:
+    """Envia texto a conversa autorizada. Se o usuário autorizou envios nessa conversa (request_access scope=send), sai na hora; senão fica pendente de aprovação no painel."""
+    svc = current_service()
+    return await svc.auto_send(chat_jid, svc.request_send_message(chat_jid, message))
+
+
+@mcp.tool()
+async def request_access(chat: str, scope: str, reason: str = '', wait_seconds: int = 60) -> dict:
+    """Pede ao usuário acesso a UMA conversa; ele recebe notificação e responde Sim/Não.
+
+    Use quando outra ferramenta responder 'Acesso não autorizado'.
+    chat: JID (ex. 5511999999999@s.whatsapp.net, 123@g.us) ou número de telefone com DDI.
+    scope: 'read' (mensagens, mídias, contato), 'send' (enviar texto e arquivos),
+           'transcribe' (transcrever áudios) ou 'full' (ler tudo e transcrever).
+    reason: explique em uma frase por que precisa; é exibido ao usuário.
+    wait_seconds: espera a decisão por até 170 s (0 = não espera; consulte get_access_request).
+    Retorna status pending/approved/rejected/expired e o chat_jid a usar nas outras ferramentas.
+    """
+    svc = current_service()
+    result = svc.request_access(chat, scope, reason)
+    if type(wait_seconds) is not int:
+        raise ValueError('wait_seconds inválido')
+    deadline = time.monotonic() + max(0, min(wait_seconds, 170))
+    while result.get('status') == 'pending' and time.monotonic() < deadline:
+        await asyncio.sleep(1.5)
+        result = {**result, 'status': svc.access_request_status(result['request_id'])['status']}
+    if result.get('status') == 'pending':
+        result['message'] = 'Ainda aguardando o usuário; consulte get_access_request mais tarde.'
+    elif result.get('status') == 'approved':
+        result['message'] = 'Acesso concedido para esta conversa.'
+    return result
+
+
+@mcp.tool()
+def get_access_request(request_id: str) -> dict:
+    """Consulta a decisão de um pedido feito por request_access (pending, approved, rejected, expired)."""
+    return current_service().access_request_status(request_id)
 
 
 @mcp.tool()
@@ -566,7 +697,7 @@ def list_messages(chat_jid: str, after: str | None = None, before: str | None = 
 
 def create_http_mcp() -> FastMCP:
     server = FastMCP('WhatsApp Manager', stateless_http=True, json_response=True, streamable_http_path='/mcp')
-    for tool in (list_projects, get_unread_messages, get_connection_status, get_chat, search_messages, get_conversation_by_date_range, get_message_context, list_contacts, search_contacts, list_groups, get_project_conversations, get_client_context, list_chats, list_messages, download_media, transcribe_audio, get_audio_transcription, search_transcriptions, send_message, send_file, send_audio_message, send_image, send_document, send_video):
+    for tool in (view_media, list_projects, get_unread_messages, get_connection_status, get_chat, search_messages, get_conversation_by_date_range, get_message_context, list_contacts, search_contacts, list_groups, get_project_conversations, get_client_context, list_chats, list_messages, download_media, transcribe_audio, get_audio_transcription, search_transcriptions, send_message, send_file, send_audio_message, send_image, send_document, send_video, request_access, get_access_request):
         server.add_tool(tool)
     return server
 

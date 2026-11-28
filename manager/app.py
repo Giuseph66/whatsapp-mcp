@@ -26,6 +26,8 @@ from media import MediaService, make_media_endpoint
 import outbound
 import transcriptions
 import secure_mcp
+import sending
+import access_requests
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.middleware import Middleware
@@ -67,7 +69,7 @@ async def page(request: Request) -> Response:
 
 async def static(request: Request) -> Response:
     name = request.path_params['name']
-    if name not in ('app.css', 'app.js', 'login.css', 'login.js', 'media.js', 'theme.js', 'catalog.js'):
+    if name not in ('app.css', 'app.js', 'drawer.css', 'drawer.js', 'login.css', 'login.js', 'media.js', 'theme.js', 'catalog.js', 'access.js', 'overview.js', 'views.css', 'views.js'):
         return Response(status_code=404)
     return FileResponse(STATIC / name)
 
@@ -199,8 +201,11 @@ def metrics(days: int = 7) -> dict:
     with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
         total, sent, received, audio, documents, today = db.execute("SELECT COUNT(*), COALESCE(SUM(is_from_me = 1),0), COALESCE(SUM(is_from_me = 0),0), COALESCE(SUM(media_type = 'audio'),0), COALESCE(SUM(media_type = 'document'),0), COALESCE(SUM(date(timestamp, 'localtime') = date('now','localtime')),0) FROM messages").fetchone()
         chats, groups = db.execute("SELECT COUNT(*), COALESCE(SUM(jid LIKE '%@g.us'),0) FROM chats").fetchone()
-        graph = db.execute("SELECT date(timestamp, 'localtime') AS day, COALESCE(SUM(is_from_me=0),0), COALESCE(SUM(is_from_me=1),0) FROM messages WHERE julianday(timestamp) >= julianday('now', ?) GROUP BY day ORDER BY day", (f'-{days} days',)).fetchall()
-    result = {'available': True, 'messages': total, 'sent': sent, 'received': received, 'chats': chats, 'groups': groups, 'audio': audio, 'documents': documents, 'today': today, 'contacts': None, 'graph': [{'date': day, 'received': inbound, 'sent': outbound_count} for day, inbound, outbound_count in graph]}
+        if days == 1:  # 24 h: um ponto por hora (agrupar por dia daria só 1 ou 2 barras)
+            graph = db.execute("SELECT strftime('%Y-%m-%d %H:00', timestamp, 'localtime') AS bucket, COALESCE(SUM(is_from_me=0),0), COALESCE(SUM(is_from_me=1),0) FROM messages WHERE julianday(timestamp) >= julianday('now', '-1 day') GROUP BY bucket ORDER BY bucket").fetchall()
+        else:  # dias civis, hoje incluído
+            graph = db.execute("SELECT date(timestamp, 'localtime') AS bucket, COALESCE(SUM(is_from_me=0),0), COALESCE(SUM(is_from_me=1),0) FROM messages WHERE date(timestamp, 'localtime') >= date('now', 'localtime', ?) GROUP BY bucket ORDER BY bucket", (f'-{days - 1} days',)).fetchall()
+    result = {'available': True, 'messages': total, 'sent': sent, 'received': received, 'chats': chats, 'groups': groups, 'audio': audio, 'documents': documents, 'today': today, 'contacts': None, 'graph_unit': 'hour' if days == 1 else 'day', 'graph': [{'date': day, 'received': inbound, 'sent': outbound_count} for day, inbound, outbound_count in graph]}
     contacts = STORE / 'whatsapp.db'
     if contacts.is_file():
         try:
@@ -210,12 +215,22 @@ def metrics(days: int = 7) -> dict:
             pass
     with agent_store().connect() as db:
         agents, active = db.execute('SELECT COUNT(*), COALESCE(SUM(active=1),0) FROM agents').fetchone()
-        calls, success, errors, returned = db.execute("SELECT COUNT(*), COALESCE(SUM(status='success'),0), COALESCE(SUM(status IN ('error','denied')),0), COALESCE(SUM(CASE WHEN tool IN ('list_messages','search_messages','get_conversation_by_date_range','get_message_context','get_unread_messages','download_media','search_transcriptions') THEN result_count ELSE 0 END),0) FROM mcp_calls").fetchone()
+        calls, success, errors, returned = db.execute("SELECT COUNT(*), COALESCE(SUM(status='success'),0), COALESCE(SUM(status IN ('error','denied')),0), COALESCE(SUM(CASE WHEN tool IN ('list_messages','search_messages','get_conversation_by_date_range','get_message_context','get_unread_messages','view_media','download_media','search_transcriptions') THEN result_count ELSE 0 END),0) FROM mcp_calls").fetchone()
         unique = db.execute('SELECT COUNT(*) FROM (SELECT DISTINCT chat_jid, message_id FROM mcp_message_access)').fetchone()[0]
         transcripts = db.execute("SELECT COUNT(*) FROM transcriptions WHERE status='done'").fetchone()[0]
         sent_by_agents = db.execute("SELECT COUNT(*) FROM send_requests WHERE agent_id IS NOT NULL AND status='sent'").fetchone()[0]
     result.update({'agents': agents, 'agents_active': active, 'calls': calls, 'calls_success': success, 'calls_errors': errors, 'messages_consulted': returned, 'messages_unique': unique, 'transcribed': transcripts, 'sent_by_agents': sent_by_agents})
     return result
+
+
+def approval_counts() -> dict | None:
+    """Pedidos de envio que precisam do dono. 'sending' só conta como incerto depois de 2 min (o bridge expira em 65 s)."""
+    try:
+        with agent_store().connect() as db:
+            pending, uncertain = db.execute("SELECT COALESCE(SUM(status = 'pending'), 0), COALESCE(SUM(status = 'unknown' OR (status = 'sending' AND updated_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 minutes'))), 0) FROM send_requests").fetchone()
+    except sqlite3.Error:
+        return None
+    return {'pending': pending, 'uncertain': uncertain}
 
 
 async def health(request: Request) -> Response:
@@ -245,7 +260,7 @@ async def status(request: Request) -> Response:
         return JSONResponse({'error': 'Período inválido'}, status_code=400)
     except sqlite3.Error:
         counts = {'available': False}
-    return JSONResponse({'connection': state, 'metrics': counts, 'system': system_metrics()})
+    return JSONResponse({'connection': state, 'metrics': counts, 'system': system_metrics(), 'approvals': approval_counts()})
 
 
 def open_messages():
@@ -428,48 +443,12 @@ async def activity(request: Request) -> Response:
 
 
 async def send_via_bridge(jid: str, body: str, media_path: str | None = None) -> tuple[bool, str | None]:
-    token = (STORE / '.bridge-token').read_text().strip()
-    async with httpx.AsyncClient(trust_env=False, timeout=65) as client:
-        result = await client.post('http://127.0.0.1:8080/api/send', headers={'Authorization': f'Bearer {token}'}, json={'recipient': jid, 'message': body, 'media_path': media_path or ''})
-        result.raise_for_status()
-        data = result.json()
-        message_id = data.get('message_id')
-        return data.get('success') is True, message_id if isinstance(message_id, str) else None
+    return await sending.bridge_send(STORE, jid, body, media_path)
 
 
 async def execute_approval(request_id: str, action: str) -> tuple[int, str]:
-    store = agent_store()
-    with store.connect() as db:
-        db.execute('BEGIN IMMEDIATE')
-        row = db.execute('SELECT agent_id, chat_jid, body, status, media_path, media_name, media_sha256, media_kind FROM send_requests WHERE id = ?', (request_id,)).fetchone()
-        if not row or row[3] != 'pending':
-            return 409, 'Solicitação não está pendente.'
-        agent, jid, body, _, media_path, media_name, media_sha, media_kind = row
-        if action == 'reject':
-            db.execute("UPDATE send_requests SET status = 'rejected', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?", (request_id,))
-            db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('admin', 'send.reject', ?, ?, 'success')", (request_id, jid))
-            return 200, 'rejected'
-        if agent:
-            allowed = db.execute("SELECT 1 FROM agents a JOIN agent_permissions p ON p.agent_id = a.id WHERE a.id = ? AND a.active = 1 AND p.permission = ? AND p.chat_jid = ?", (agent, {'image': 'send_image', 'video': 'send_video', 'audio': 'send_audio', 'document': 'send_document'}.get(media_kind, 'send_text'), jid)).fetchone()
-            if not allowed:
-                return 403, 'O agente não possui mais permissão.'
-        db.execute("UPDATE send_requests SET status = 'sending', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?", (request_id,))
-        db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('admin', 'send.approve', ?, ?, 'success')", (request_id, jid))
-    message_id = None
-    try:
-        if media_path:
-            checked_path = await asyncio.to_thread(outbound.verify_snapshot, media_path, media_sha)
-            result = await send_via_bridge(jid, body, checked_path)
-        else:
-            result = await send_via_bridge(jid, body)
-        success, message_id = result if isinstance(result, tuple) else (result, None)
-        final = 'sent' if success else 'unknown'
-    except (OSError, httpx.HTTPError, ValueError):
-        final = 'unknown'
-    with store.connect() as db:
-        db.execute("UPDATE send_requests SET status = ?, message_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'sending'", (final, message_id, request_id))
-        db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('system', 'send.result', ?, ?, ?)", (request_id, jid, final))
-    return 200, final
+    # Lambda resolve send_via_bridge na hora da chamada (os testes o substituem).
+    return await sending.execute(agent_store(), request_id, action, lambda *args: send_via_bridge(*args))
 
 
 async def approvals(request: Request) -> Response:
@@ -585,6 +564,27 @@ async def approval_attachment(request: Request) -> Response:
         return Response(status_code=404)
 
 
+async def models_endpoint(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.method == 'GET':
+        try:
+            selected = transcriptions.selected_model(agent_store()).name
+        except ValueError:
+            selected = None
+        return JSONResponse({'models': transcriptions.available_models(), 'selected': selected})
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    try:
+        if int(request.headers.get('content-length', '0')) > 1024:
+            raise ValueError()
+        body = await request.json()
+        transcriptions.set_model(agent_store(), body.get('model'))
+        return Response(status_code=204)
+    except (ValueError, AttributeError):
+        return JSONResponse({'error': 'Modelo inválido'}, status_code=400)
+
+
 async def transcription_endpoint(request: Request) -> Response:
     if not authenticated(request):
         return JSONResponse({'error': 'Não autenticado'}, status_code=401)
@@ -619,16 +619,53 @@ async def transcription_list(request: Request) -> Response:
         return JSONResponse({'error': 'Filtro inválido'}, status_code=400)
 
 
+async def access_requests_endpoint(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    store = agent_store()
+    rows = await asyncio.to_thread(access_requests.list_requests, store, STORE / 'messages.db')
+    return JSONResponse({'requests': rows, 'settings': access_requests.get_settings(store), 'desktop_available': access_requests.DesktopNotifier().available()})
+
+
+async def access_request_action(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    action = request.path_params['action']
+    if action not in ('approve', 'reject'):
+        return JSONResponse({'error': 'Ação inválida'}, status_code=404)
+    code, status = await asyncio.to_thread(access_requests.decide, agent_store(), request.path_params['request_id'], action == 'approve', 'admin')
+    return JSONResponse({'status': status}, status_code=code)
+
+
+async def access_settings_endpoint(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    try:
+        if int(request.headers.get('content-length', '0')) > 2000:
+            raise ValueError('Dados inválidos')
+        return JSONResponse({'settings': access_requests.save_settings(agent_store(), await request.json())})
+    except (ValueError, json.JSONDecodeError) as error:
+        return JSONResponse({'error': str(error) or 'Dados inválidos'}, status_code=400)
+
+
 @asynccontextmanager
 async def lifespan(application):
     task = asyncio.create_task(transcriptions.worker(agent_store(), MediaService(STORE)))
+    access_task = asyncio.create_task(access_requests.worker(agent_store(), STORE / 'messages.db'))
     try:
         async with http_mcp.session_manager.run():
             yield
     finally:
         task.cancel()
+        access_task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+        with suppress(asyncio.CancelledError):
+            await access_task
 
 
 def catalog() -> Catalog:
@@ -646,7 +683,7 @@ async def contacts_endpoint(request: Request) -> Response:
         if int(request.headers.get('content-length', '0')) > 8000:
             raise ValueError('Dados inválidos')
         body = await request.json()
-        catalog().update_contact(body.get('chat_jid'), body.get('category'), body.get('notes'), body.get('tags'))
+        catalog().update_contact(body.get('chat_jid'), body.get('category'), body.get('notes'), body.get('tags'), body.get('auto_transcribe'))
         return Response(status_code=204)
     except (ValueError, TypeError, AttributeError):
         return JSONResponse({'error': 'Dados inválidos'}, status_code=400)
@@ -757,7 +794,7 @@ http_mcp = secure_mcp.create_http_mcp()
 http_mcp_app = http_mcp.streamable_http_app()
 
 app = Starlette(
-    routes=[Route('/', page), Route('/chats', page), Route('/agents', page), Route('/activity', page), Route('/approvals', page), Route('/settings', page), Route('/transcriptions', page), Route('/contacts', page), Route('/groups', page), Route('/projects', page), Route('/login', login, methods=['POST']), Route('/logout', logout, methods=['POST']), Route('/api/status', status), Route('/api/health', health), Route('/api/password', change_password, methods=['POST']), Route('/api/media', make_media_endpoint(MediaService(STORE), authenticated)), Route('/api/chats', chats), Route('/api/chats/export', export_chat), Route('/api/activity', activity), Route('/api/contacts', contacts_endpoint, methods=['GET', 'POST']), Route('/api/projects', projects_endpoint, methods=['GET', 'POST']), Route('/api/projects/{project_id}/{action}', project_action, methods=['POST']), Route('/api/transcriptions', transcription_endpoint, methods=['GET', 'POST']), Route('/api/transcriptions/list', transcription_list), Route('/api/approvals', approvals), Route('/api/approvals/{request_id}/attachment', approval_attachment), Route('/api/approvals/{request_id}/{action}', approval_action, methods=['POST']), Route('/api/messages/send', manual_send, methods=['POST']), Route('/api/attachments/send', manual_attachment, methods=['POST']), Route('/api/agents', agents, methods=['GET', 'POST']), Route('/api/agents/{agent_id}/{action}', agent_action, methods=['POST']), Route('/api/messages', messages), Route('/api/qr', qr), Route('/api/reconnect', reconnect, methods=['POST']), Route('/static/{name}', static), Mount('/', app=http_mcp_app)],
+    routes=[Route('/', page), Route('/chats', page), Route('/agents', page), Route('/activity', page), Route('/approvals', page), Route('/settings', page), Route('/transcriptions', page), Route('/contacts', page), Route('/groups', page), Route('/projects', page), Route('/login', login, methods=['POST']), Route('/logout', logout, methods=['POST']), Route('/api/status', status), Route('/api/health', health), Route('/api/password', change_password, methods=['POST']), Route('/api/media', make_media_endpoint(MediaService(STORE), authenticated)), Route('/api/chats', chats), Route('/api/chats/export', export_chat), Route('/api/activity', activity), Route('/api/contacts', contacts_endpoint, methods=['GET', 'POST']), Route('/api/projects', projects_endpoint, methods=['GET', 'POST']), Route('/api/projects/{project_id}/{action}', project_action, methods=['POST']), Route('/api/transcriptions', transcription_endpoint, methods=['GET', 'POST']), Route('/api/models', models_endpoint, methods=['GET', 'POST']), Route('/api/transcriptions/list', transcription_list), Route('/api/approvals', approvals), Route('/api/access-requests', access_requests_endpoint), Route('/api/access-requests/settings', access_settings_endpoint, methods=['POST']), Route('/api/access-requests/{request_id}/{action}', access_request_action, methods=['POST']), Route('/api/approvals/{request_id}/attachment', approval_attachment), Route('/api/approvals/{request_id}/{action}', approval_action, methods=['POST']), Route('/api/messages/send', manual_send, methods=['POST']), Route('/api/attachments/send', manual_attachment, methods=['POST']), Route('/api/agents', agents, methods=['GET', 'POST']), Route('/api/agents/{agent_id}/{action}', agent_action, methods=['POST']), Route('/api/messages', messages), Route('/api/qr', qr), Route('/api/reconnect', reconnect, methods=['POST']), Route('/static/{name}', static), Mount('/', app=http_mcp_app)],
     middleware=[Middleware(BaseHTTPMiddleware, dispatch=protect)],
     lifespan=lifespan,
 )

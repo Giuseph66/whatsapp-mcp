@@ -53,6 +53,34 @@ def test_metrics_read_real_data(setup):
     assert (metrics['messages'], metrics['sent'], metrics['received'], metrics['chats']) == (3, 1, 2, 2)
 
 
+def test_status_reports_approvals_that_need_the_owner(setup):
+    module, client = setup
+    client.post('/login', headers={'origin': module.ORIGIN}, data={'password': module.PASSWORD})
+    assert client.get('/api/status').json()['approvals'] == {'pending': 0, 'uncertain': 0}
+    stale = '2000-01-01T00:00:00.000Z'
+    with module.agent_store().connect() as db:
+        for request_id, status, updated_at in (('p1', 'pending', None), ('p2', 'pending', None), ('u1', 'unknown', None), ('s-fresh', 'sending', None), ('s-stale', 'sending', stale), ('ok', 'sent', None), ('no', 'rejected', None)):
+            db.execute("INSERT INTO send_requests (id, chat_jid, body, status, updated_at) VALUES (?, '123@s.whatsapp.net', 'x', ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))", (request_id, status, updated_at))
+    # fresh 'sending' is an in-flight send, not an alarm; a stale one means the result was lost
+    assert client.get('/api/status').json()['approvals'] == {'pending': 2, 'uncertain': 2}
+
+
+def test_graph_is_hourly_for_24h_and_calendar_days_otherwise(setup):
+    module, client = setup
+    with sqlite3.connect(module.STORE / 'messages.db') as db:
+        db.executescript("CREATE TABLE chats (jid TEXT); CREATE TABLE messages (is_from_me BOOLEAN, media_type TEXT, timestamp TEXT);")
+        for offset, mine in (('-1 hours', 1), ('-2 hours', 0), ('-2 hours', 0), ('-3 days', 0), ('-40 days', 1)):
+            db.execute("INSERT INTO messages VALUES (?, NULL, strftime('%Y-%m-%d %H:%M:%S+00:00', 'now', ?))", (mine, offset))
+    client.post('/login', headers={'origin': module.ORIGIN}, data={'password': module.PASSWORD})
+    day = client.get('/api/status?days=1').json()['metrics']
+    assert day['graph_unit'] == 'hour' and sum(row['received'] + row['sent'] for row in day['graph']) == 3
+    assert all(len(row['date']) == 16 and row['date'].endswith(':00') for row in day['graph'])
+    week = client.get('/api/status?days=7').json()['metrics']
+    assert week['graph_unit'] == 'day' and sum(row['received'] + row['sent'] for row in week['graph']) == 4
+    month = client.get('/api/status?days=30').json()['metrics']
+    assert sum(row['received'] + row['sent'] for row in month['graph']) == 4  # o de 40 dias fica de fora
+
+
 def test_rate_limit(setup):
     module, client = setup
     for _ in range(10):
@@ -353,3 +381,19 @@ def test_conversation_filters_quotes_and_exports(setup):
     assert 'Resposta' in client.get('/api/chats/export',params={**params,'format':'md'}).text
     assert client.get('/api/messages',params={**params,'after':'invalid'}).status_code == 400
     assert client.get('/api/chats/export',params={**params,'format':'html'}).status_code == 400
+
+
+def test_models_require_auth_and_origin(setup, monkeypatch, tmp_path):
+    import transcriptions
+    module, client = setup
+    models = tmp_path / 'models'; models.mkdir()
+    base = models / 'ggml-base.bin'; base.write_bytes(b'model')
+    small = models / 'ggml-small.bin'; small.write_bytes(b'model')
+    monkeypatch.setattr(transcriptions, 'MODEL', base)
+    assert client.get('/api/models').status_code == 401
+    client.post('/login', headers={'origin':module.ORIGIN}, data={'password':module.PASSWORD})
+    assert client.get('/api/models').json()['selected'] == 'ggml-base.bin'
+    assert client.post('/api/models', json={'model':'ggml-small.bin'}).status_code == 403
+    assert client.post('/api/models', headers={'origin':module.ORIGIN}, json={'model':'../secret'}).status_code == 400
+    assert client.post('/api/models', headers={'origin':module.ORIGIN}, json={'model':'ggml-small.bin'}).status_code == 204
+    assert client.get('/api/models').json()['selected'] == 'ggml-small.bin'

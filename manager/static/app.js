@@ -1,39 +1,6 @@
+// A renderização da Visão geral vive em overview.js (window.refreshOverview).
 async function refresh() {
-  try {
-    const response = await fetch('/api/status?days=' + encodeURIComponent(document.getElementById('chart-period').value));
-    if (response.status === 401) { location.reload(); return; }
-    if (!response.ok) throw new Error('status');
-    const data = await response.json();
-    const connected = data.connection.connected;
-    document.querySelector('#connection').textContent = connected ? 'WhatsApp conectado' : 'WhatsApp desconectado';
-    document.querySelector('#connection-detail').textContent = data.connection.state === 'unavailable' ? 'Bridge indisponível. Inicie o serviço local.' : `Estado: ${data.connection.state || 'desconhecido'}`;
-    document.querySelector('#badge').textContent = connected ? '●  Conectado' : '●  Desconectado';
-    document.querySelector('#badge').classList.toggle('online', !!connected);
-    document.getElementById('pairing').hidden = !!connected;
-    const qr = document.getElementById('qr');
-    qr.hidden = !data.connection.qrAvailable;
-    if (data.connection.qrAvailable) qr.src = '/api/qr?t=' + Date.now();
-    for (const key of ['messages', 'received', 'sent', 'chats']) document.getElementById(key).textContent = data.metrics.available ? new Intl.NumberFormat('pt-BR').format(data.metrics[key]) : '—';
-    const values = {'audio-count':'audio', 'transcribed-count':'transcribed', 'documents-count':'documents', 'groups-count':'groups', 'calls-count':'calls', 'consulted-count':'messages_consulted', 'unique-count':'messages_unique', 'agents-count':'agents_active'};
-    for (const [id, key] of Object.entries(values)) document.getElementById(id).textContent = data.metrics.available && data.metrics[key] != null ? new Intl.NumberFormat('pt-BR').format(data.metrics[key]) : '—';
-    document.getElementById('calls-detail').textContent = data.metrics.available ? `${data.metrics.calls_success} sucesso · ${data.metrics.calls_errors} erros ou bloqueios` : 'Sem dados';
-    document.getElementById('agents-detail').textContent = data.metrics.available ? `${data.metrics.agents} cadastrados` : 'Sem dados';
-    for (const [id, key] of Object.entries({'cpu-count':'cpu_percent', 'memory-count':'memory_percent', 'storage-count':'storage_percent'})) document.getElementById(id).textContent = data.system[key] == null ? '—' : data.system[key].toLocaleString('pt-BR') + '%';
-    const minutes = Math.floor(data.system.uptime_seconds / 60); document.getElementById('uptime-count').textContent = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
-    const chart = document.getElementById('message-chart'); chart.replaceChildren();
-    if (!data.metrics.available || !data.metrics.graph.length) { const empty = document.createElement('p'); empty.className = 'empty'; empty.textContent = 'Sem dados para este período.'; chart.append(empty); }
-    else {
-      const maximum = Math.max(1, ...data.metrics.graph.flatMap(day => [day.received, day.sent]));
-      for (const day of data.metrics.graph) {
-        const column = document.createElement('div'); column.className = 'chart-column'; column.title = `${day.date}: ${day.received} recebidas, ${day.sent} enviadas`;
-        const bars = document.createElement('div'); bars.className = 'chart-bars';
-        for (const [key, className] of [['received', 'inbound'], ['sent', 'outbound']]) { const bar = document.createElement('span'); bar.className = className; bar.style.height = (day[key] / maximum * 100) + '%'; bars.append(bar); }
-        const label = document.createElement('small'); label.textContent = day.date ? day.date.slice(5).split('-').reverse().join('/') : '—'; column.append(bars, label); chart.append(column);
-      }
-    }
-  } catch (_) {
-    document.querySelector('#connection').textContent = 'Não foi possível consultar o estado';
-  }
+  if (window.refreshOverview) return window.refreshOverview();
 }
 if (['/contacts', '/groups', '/projects'].includes(location.pathname)) {
   document.getElementById('overview').hidden = true;
@@ -103,7 +70,7 @@ function initChats() {
       list.replaceChildren();
       if (!data.chats.length) { const p = document.createElement('p'); p.className = 'empty'; p.textContent = 'Nenhuma conversa encontrada.'; list.append(p); }
       for (const chat of data.chats) {
-        const button = document.createElement('button'); button.className = 'chat-row';
+        const button = document.createElement('button'); button.className = 'chat-row'; button.dataset.time = chat.last_message_time || ''; // views.js mostra a hora
         const name = document.createElement('strong'), jid = document.createElement('small');
         name.textContent = chat.name || chat.jid; jid.textContent = chat.jid;
         button.append(name, jid); button.addEventListener('click', () => {
@@ -310,6 +277,13 @@ function initApprovals() {
 function initSettings() {
   document.title = 'Configurações · WhatsApp MCP Manager';
   const form = document.getElementById('password-form'), feedback = document.getElementById('password-feedback');
+  const model = document.getElementById('model-select'), modelFeedback = document.getElementById('model-feedback');
+  async function loadModels() {
+    try { const response = await fetch('/api/models'); if (!response.ok) throw Error(); const data = await response.json(); model.replaceChildren(); for (const name of data.models) { const option = document.createElement('option'); option.value = name; option.textContent = name; model.append(option); } model.value = data.selected || ''; if (!data.models.length) modelFeedback.textContent = 'Nenhum modelo local instalado.'; }
+    catch (_) { modelFeedback.textContent = 'Não foi possível carregar os modelos.'; }
+  }
+  document.getElementById('model-form').addEventListener('submit', async event => { event.preventDefault(); try { const response = await fetch('/api/models', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({model:model.value})}); modelFeedback.textContent = response.ok ? 'Modelo atualizado.' : 'Não foi possível alterar o modelo.'; } catch (_) { modelFeedback.textContent = 'Não foi possível alterar o modelo.'; } });
+  loadModels();
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const current = document.getElementById('current-password').value, password = document.getElementById('new-password').value;

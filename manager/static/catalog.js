@@ -27,8 +27,9 @@ window.initCatalog = function (page) {
             for(const [v,t] of [['unclassified','Sem categoria'],['personal','Pessoal'],['professional','Profissional']]){const o=document.createElement('option');o.value=v;o.textContent=t;category.append(o);}category.value=row.category;
             const tags=document.createElement('input');tags.placeholder='Etiquetas separadas por vírgula';tags.setAttribute('aria-label','Etiquetas');tags.value=row.tags;tags.maxLength=400;
             const notes=document.createElement('textarea');notes.placeholder='Observações';notes.setAttribute('aria-label','Observações');notes.value=row.notes;notes.maxLength=4000;
-            const save=document.createElement('button');save.type='submit';save.textContent='Salvar';const feedback=document.createElement('span');feedback.setAttribute('role','status');form.append(category,tags,notes,save,feedback);
-            form.addEventListener('submit',async e=>{e.preventDefault();try{await request('/api/contacts',{chat_jid:row.jid,category:category.value,tags:tags.value,notes:notes.value});feedback.textContent='Salvo.';}catch(_){feedback.textContent='Erro ao salvar.';}});item.append(form);
+            const autoLabel=document.createElement('label'),auto=document.createElement('input');autoLabel.className='contact-auto';auto.type='checkbox';auto.checked=!!row.auto_transcribe;autoLabel.append(auto,document.createTextNode(' Transcrever automaticamente novos áudios recebidos'));
+            const save=document.createElement('button');save.type='submit';save.textContent='Salvar';const feedback=document.createElement('span');feedback.setAttribute('role','status');form.append(category,tags,notes,autoLabel,save,feedback);
+            form.addEventListener('submit',async e=>{e.preventDefault();if(auto.checked&&!row.auto_transcribe&&!confirm('Ativar transcrição local automática para novos áudios deste contato?'))return;try{await request('/api/contacts',{chat_jid:row.jid,category:category.value,tags:tags.value,notes:notes.value,auto_transcribe:auto.checked});row.auto_transcribe=auto.checked;feedback.textContent='Salvo.';}catch(_){feedback.textContent='Erro ao salvar.';}});item.append(form);
           }
           list.append(item);
         }
@@ -40,18 +41,78 @@ window.initCatalog = function (page) {
     document.getElementById(page+'-next').addEventListener('click',()=>{number++;load();});load();return;
   }
   const list=document.getElementById('projects-list'), feedback=document.getElementById('project-feedback');
+  const choices = {agents: null, chats: null};
+  const notes = new Map();
+  function h(tag, className, text) { const node = document.createElement(tag); if (className) node.className = className; if (text != null) node.textContent = text; return node; }
+  function avatar(label, key) {
+    const ui = window.managerUi, node = h('span', 'avatar', ui ? ui.initials(label) : '#');
+    node.setAttribute('aria-hidden', 'true'); node.style.setProperty('--h', ui ? ui.hue(key) : 150); return node;
+  }
+  async function loadChoices() {
+    try { choices.agents = (await request('/api/agents')).agents.filter(a => a.active); } catch (_) { choices.agents = null; }
+    try { choices.chats = (await request('/api/chats?' + new URLSearchParams({q: '', page: 0}))).chats; } catch (_) { choices.chats = null; }
+    let options = document.getElementById('project-chat-options');
+    if (!options) { options = h('datalist'); options.id = 'project-chat-options'; document.body.append(options); }
+    options.replaceChildren();
+    for (const chat of choices.chats || []) { const option = document.createElement('option'); option.value = chat.jid; option.label = chat.name || ''; options.append(option); }
+  }
+  function projectCard(project) {
+    const names = new Map((choices.chats || []).map(chat => [chat.jid, chat.name]));
+    const nice = jid => names.get(jid) || (window.managerUi ? window.managerUi.friendly(jid) : jid);
+    const status = h('p', 'project-status'); status.setAttribute('role', 'status'); status.textContent = notes.get(project.id) || '';
+    const say = text => { notes.set(project.id, text); status.textContent = text; };
+    const card = h('section', 'project-card'), head = h('div', 'project-head'), meta = h('div', 'project-meta');
+    head.append(h('h2', null, project.name));
+    if (/^[\w.-]+\/[\w.-]+$/.test(project.github_repo || '')) { const repo = h('a', 'chip', project.github_repo); repo.href = 'https://github.com/' + project.github_repo; repo.target = '_blank'; repo.rel = 'noopener noreferrer'; meta.append(repo); }
+    const code = h('code', 'project-id', 'ID ' + project.id.slice(0, 8)); code.title = project.id;
+    meta.append(code, button('Copiar ID', async () => { try { await navigator.clipboard.writeText(project.id); say('ID copiado.'); } catch (_) { say('Não foi possível copiar o ID.'); } }));
+    head.append(meta); card.append(head);
+    if (project.notes) card.append(h('p', 'project-notes', project.notes));
+    const columns = h('div', 'project-cols');
+
+    const chatsBlock = h('div', 'project-block'), chatsTitle = h('h3', null, 'Conversas'); chatsTitle.append(h('span', 'count-pill', String(project.contacts.length))); chatsBlock.append(chatsTitle);
+    if (!project.contacts.length) chatsBlock.append(h('p', 'none', 'Nenhuma conversa associada.'));
+    for (const jid of project.contacts) {
+      const row = h('div', 'project-item'), who = h('div', 'who');
+      who.append(h('strong', null, nice(jid)), h('small', null, jid));
+      const remove = button('Remover', async () => { try { await request('/api/projects/' + encodeURIComponent(project.id) + '/unassign', {chat_jid: jid}); loadProjects(); } catch (_) { say('Erro ao remover associação.'); } });
+      remove.setAttribute('aria-label', 'Remover ' + nice(jid) + ' do projeto');
+      row.append(avatar(nice(jid), jid), who, remove); chatsBlock.append(row);
+    }
+    const chatForm = h('form', 'project-add'), chatInput = h('input'); chatInput.placeholder = 'Buscar ou colar o JID'; chatInput.setAttribute('aria-label', 'JID da conversa'); chatInput.setAttribute('list', 'project-chat-options'); chatInput.required = true;
+    const chatSubmit = h('button', null, 'Associar'); chatSubmit.type = 'submit'; chatForm.append(chatInput, chatSubmit);
+    chatForm.addEventListener('submit', async e => { e.preventDefault(); try { await request('/api/projects/' + encodeURIComponent(project.id) + '/assign', {chat_jid: chatInput.value.trim()}); loadProjects(); } catch (_) { say('Erro ao associar conversa.'); } });
+    chatsBlock.append(chatForm);
+
+    const agentsBlock = h('div', 'project-block'), agentsTitle = h('h3', null, 'Agentes com acesso'); agentsTitle.append(h('span', 'count-pill', String(project.agents.length))); agentsBlock.append(agentsTitle);
+    if (!project.agents.length) agentsBlock.append(h('p', 'none', 'Nenhum agente autorizado.'));
+    for (const access of project.agents) {
+      const row = h('div', 'project-item'), who = h('div', 'who');
+      who.append(h('strong', null, access.name), h('small', null, access.agent_id));
+      const revoke = button('Revogar', async () => { try { await request('/api/projects/' + encodeURIComponent(project.id) + '/revoke', {agent_id: access.agent_id}); loadProjects(); } catch (_) { say('Erro ao revogar projeto.'); } });
+      revoke.setAttribute('aria-label', 'Revogar o acesso de ' + access.name + ' a este projeto');
+      row.append(avatar(access.name, access.agent_id), who, revoke); agentsBlock.append(row);
+    }
+    const granted = new Set(project.agents.map(access => access.agent_id)), available = choices.agents ? choices.agents.filter(agent => !granted.has(agent.id)) : null;
+    if (available && !available.length) agentsBlock.append(h('p', 'none', choices.agents.length ? 'Todos os agentes ativos já têm acesso.' : 'Crie um agente na página Agentes para autorizar.'));
+    else {
+      const agentForm = h('form', 'project-add'); let field;
+      if (available) { field = h('select'); field.setAttribute('aria-label', 'Agente'); for (const agent of available) { const option = document.createElement('option'); option.value = agent.id; option.textContent = agent.name; field.append(option); } }
+      else { field = h('input'); field.placeholder = 'ID do agente'; field.setAttribute('aria-label', 'ID do agente'); field.required = true; }
+      const grant = h('button', null, 'Autorizar'); grant.type = 'submit'; agentForm.append(field, grant);
+      agentForm.addEventListener('submit', async e => { e.preventDefault(); try { await request('/api/projects/' + encodeURIComponent(project.id) + '/grant', {agent_id: field.value.trim()}); say('Projeto autorizado. Conceda também acesso às conversas na página Agentes.'); loadProjects(); } catch (_) { say('Erro ao autorizar projeto.'); } });
+      agentsBlock.append(agentForm);
+    }
+    columns.append(chatsBlock, agentsBlock); card.append(columns, status);
+    return card;
+  }
   async function loadProjects() {
     try {
-      const data=await request('/api/projects');list.replaceChildren();
-      if(!data.projects.length){const p=document.createElement('p');p.className='empty';p.textContent='Nenhum projeto cadastrado.';list.append(p);}
-      for(const project of data.projects){
-        const item=document.createElement('section'),title=document.createElement('h2'),details=document.createElement('p'),notes=document.createElement('p');item.className='agent-item';title.textContent=project.name;details.className='muted';details.textContent=project.id+(project.github_repo?' · '+project.github_repo:'');notes.textContent=project.notes;item.append(title,details,notes);
-        for(const jid of project.contacts){const row=document.createElement('div'),label=document.createElement('span');row.className='project-row';label.textContent=jid;row.append(label,button('Remover',async()=>{try{await request('/api/projects/'+encodeURIComponent(project.id)+'/unassign',{chat_jid:jid});loadProjects();}catch(_){feedback.textContent='Erro ao remover associação.';}}));item.append(row);}
-        for(const access of project.agents){const row=document.createElement('div'),label=document.createElement('span');row.className='project-row';label.textContent='Agente: '+access.name+' · '+access.agent_id;row.append(label,button('Revogar projeto',async()=>{try{await request('/api/projects/'+encodeURIComponent(project.id)+'/revoke',{agent_id:access.agent_id});loadProjects();}catch(_){feedback.textContent='Erro ao revogar projeto.';}}));item.append(row);}
-        const form=document.createElement('form');form.className='grant-form';const input=document.createElement('input');input.placeholder='JID da conversa';input.setAttribute('aria-label','JID da conversa');input.required=true;const submit=document.createElement('button');submit.type='submit';submit.textContent='Associar';form.append(input,submit);form.addEventListener('submit',async e=>{e.preventDefault();try{await request('/api/projects/'+encodeURIComponent(project.id)+'/assign',{chat_jid:input.value.trim()});loadProjects();}catch(_){feedback.textContent='Erro ao associar conversa.';}});item.append(form);
-        const agentForm=document.createElement('form');agentForm.className='grant-form';const agentInput=document.createElement('input');agentInput.placeholder='ID do agente';agentInput.setAttribute('aria-label','ID do agente');agentInput.required=true;const grant=document.createElement('button');grant.type='submit';grant.textContent='Autorizar projeto';agentForm.append(agentInput,grant);agentForm.addEventListener('submit',async e=>{e.preventDefault();try{await request('/api/projects/'+encodeURIComponent(project.id)+'/grant',{agent_id:agentInput.value.trim()});feedback.textContent='Projeto autorizado. Conceda também acesso às conversas no agente.';agentInput.value='';}catch(_){feedback.textContent='Erro ao autorizar projeto.';}});item.append(agentForm);list.append(item);
-      }
-    } catch (_){list.textContent='Não foi possível carregar os projetos.';}
+      const [data] = await Promise.all([request('/api/projects'), loadChoices()]); list.replaceChildren();
+      const count = document.getElementById('projects-count'); if (count) { count.hidden = !data.projects.length; count.textContent = String(data.projects.length); }
+      if (!data.projects.length) { const empty = h('div', 'projects-empty'); empty.append(h('strong', null, 'Nenhum projeto ainda'), h('p', null, 'Use o formulário para criar o primeiro e associar conversas e agentes a ele.')); list.append(empty); }
+      for (const project of data.projects) list.append(projectCard(project));
+    } catch (_) { list.textContent = 'Não foi possível carregar os projetos.'; }
   }
   document.getElementById('project-form').addEventListener('submit',async e=>{e.preventDefault();try{await request('/api/projects',{name:document.getElementById('project-name').value,github_repo:document.getElementById('project-repo').value,notes:document.getElementById('project-notes').value});e.target.reset();feedback.textContent='Projeto criado.';loadProjects();}catch(_){feedback.textContent='Confira nome e repositório (dono/nome).';}});loadProjects();
 };
