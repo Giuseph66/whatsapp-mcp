@@ -85,7 +85,9 @@ def snapshot(source: BinaryIO, filename: str, kind: str) -> tuple[str, str, str,
             try:
                 secure_fd = os.open(converted, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, 0o600)
                 os.close(secure_fd)
-                subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-protocol_whitelist', 'file,pipe', '-i', str(target), '-c:a', 'libopus', '-b:a', '32k', '-ar', '24000', '-vn', '-fs', str(MAX_BYTES), '-y', str(converted)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=True)
+                # asetpts=N/SR/TB: gravações do navegador (WebM) começam fora do zero e têm tempos irregulares;
+                # sem renumerar, o Ogg sai com início negativo/deslocado e o WhatsApp do celular recusa o áudio.
+                subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-protocol_whitelist', 'file,pipe', '-i', str(target), '-vn', '-af', 'asetpts=N/SR/TB', '-ac', '1', '-c:a', 'libopus', '-b:a', '32k', '-ar', '24000', '-map_metadata', '-1', '-fs', str(MAX_BYTES), '-y', str(converted)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=True)
                 if not converted.is_file() or not 0 < converted.stat().st_size <= MAX_BYTES:
                     raise ValueError('Áudio convertido inválido')
                 os.chmod(converted, 0o600)

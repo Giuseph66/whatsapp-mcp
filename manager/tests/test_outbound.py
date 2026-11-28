@@ -70,6 +70,16 @@ def test_browser_recording_webm_is_audio_and_converts(isolated_outbox, tmp_path)
     assert open(path, 'rb').read(4) == b'OggS'
 
 
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='ffmpeg ausente')
+def test_chrome_recording_becomes_ogg_starting_at_zero(isolated_outbox):
+    # Gravação real do MediaRecorder do Chrome (tom sintético de 440 Hz): sem CodecDelay e com tempos irregulares.
+    # A conversão antiga gerava Ogg com início negativo (-96) e o WhatsApp do celular dizia "há algo errado com o arquivo".
+    source = Path(__file__).parent / 'fixtures' / 'chrome-recording.weba'
+    path, _, _, _ = outbound.snapshot(io.BytesIO(source.read_bytes()), 'gravacao.weba', 'audio')
+    probe = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=start_pts,channels', '-of', 'csv=p=0', path], capture_output=True, text=True, check=True).stdout.split()
+    assert probe == ['1,0'] or probe == ['0,1']
+
+
 @pytest.mark.asyncio
 async def test_agent_attachment_requires_grant_and_stays_pending(isolated_outbox, tmp_path):
     store = AccessStore(tmp_path / 'manager.db')
