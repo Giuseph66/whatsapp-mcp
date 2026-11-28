@@ -36,3 +36,15 @@ sudo loginctl enable-linger "$USER"   # mantém o executor rodando sem sessão a
 
 Os CLIs precisam estar logados: `claude auth login` e `codex login --device-auth`. Verifique com `claude auth status`, `codex login status` e `journalctl --user -u whatsapp-mcp-assistant -f`. Depois de atualizar o repositório, reinicie com `systemctl --user restart whatsapp-mcp-assistant`.
 
+## Login bloqueado
+
+Depois de 5 senhas erradas seguidas o painel bloqueia o login até o administrador liberar. No servidor:
+
+```sh
+cd ~/whatsapp-mcp-manager
+docker compose -p whatsapp-mcp-manager -f compose.server.yaml exec -T whatsapp-manager sh -c "cd /app/whatsapp-mcp-server && .venv/bin/python ../manager/manage.py login-status"   # estado
+docker compose -p whatsapp-mcp-manager -f compose.server.yaml exec -T whatsapp-manager sh -c "cd /app/whatsapp-mcp-server && .venv/bin/python ../manager/manage.py unlock-login"  # libera
+```
+
+No computador de desenvolvimento, `cd whatsapp-mcp-server && uv run --no-sync python ../manager/manage.py unlock-login`.
+

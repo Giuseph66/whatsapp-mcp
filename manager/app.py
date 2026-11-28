@@ -32,6 +32,7 @@ import push
 import personality
 import assistant
 import schedules
+import login_lock
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.middleware import Middleware
@@ -363,6 +364,8 @@ async def login(request: Request) -> Response:
         return Response('Aguarde um minuto e tente novamente.', status_code=429)
     if int(request.headers.get('content-length', '0')) > 2048:
         return Response(status_code=413)
+    if login_lock.is_locked(agent_store()):
+        return RedirectResponse('/?erro=bloqueado', status_code=303)  # nem verifica a senha
     form = await request.form()
     supplied = str(form.get('password', ''))
     username = str(form.get('username', 'admin'))
@@ -371,7 +374,9 @@ async def login(request: Request) -> Response:
         db.execute("INSERT INTO audit_events (actor, action, status) VALUES ('admin', 'auth.login', ?)", ('success' if valid_password else 'denied',))
     if not valid_password:
         failures.append(now)
-        return RedirectResponse('/?erro=1', status_code=303)
+        result = login_lock.register_failure(agent_store())
+        return RedirectResponse('/?erro=bloqueado' if result['locked'] else f"/?erro=1&restam={result['remaining']}", status_code=303)
+    login_lock.register_success(agent_store())
     token = secrets.token_urlsafe(32)
     with agent_store().connect() as db:
         db.execute('DELETE FROM admin_sessions WHERE expires_at <= ?', (int(time.time()),))

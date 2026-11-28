@@ -12,6 +12,8 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('list')
     sub.add_parser('chats')
+    sub.add_parser('unlock-login', help='libera o login bloqueado por tentativas erradas')
+    sub.add_parser('login-status')
     create = sub.add_parser('create')
     create.add_argument('name')
     for name in ('revoke', 'rotate'):
@@ -28,6 +30,12 @@ def main():
         with store.connect() as db:
             for agent_id, name, active, created in db.execute('SELECT id, name, active, created_at FROM agents ORDER BY created_at'):
                 print(f'{agent_id}\t{name}\t{"ativo" if active else "revogado"}\t{created}')
+    elif args.command == 'unlock-login':
+        import login_lock
+        print('Login liberado.' if login_lock.unlock(store, 'admin-cli') else 'O login não estava bloqueado.')
+    elif args.command == 'login-status':
+        import login_lock
+        print(login_lock.status(store))
     elif args.command == 'chats':
         db_path = STORE.parent / 'messages.db'
         with sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True) as db:

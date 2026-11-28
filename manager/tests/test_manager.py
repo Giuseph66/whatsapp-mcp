@@ -69,7 +69,7 @@ def test_login_email_ignores_case_and_outer_spaces(setup):
     module.ensure_admin()
     with module.agent_store().connect() as db:
         db.execute("UPDATE admin_users SET username = 'Pessoa@Example.COM'")
-    assert client.post('/login', headers={'origin': module.ORIGIN}, data={'username': '  PESSOA@example.com  ', 'password': 'incorrect'}, follow_redirects=False).headers['location'] == '/?erro=1'
+    assert client.post('/login', headers={'origin': module.ORIGIN}, data={'username': '  PESSOA@example.com  ', 'password': 'incorrect'}, follow_redirects=False).headers['location'].startswith('/?erro=1')
     response = client.post('/login', headers={'origin': module.ORIGIN}, data={'username': '  PESSOA@example.com  ', 'password': module.PASSWORD}, follow_redirects=False)
     assert response.headers['location'] == '/'
     assert client.get('/api/status').status_code == 200
@@ -125,8 +125,8 @@ def test_graph_is_hourly_for_24h_and_calendar_days_otherwise(setup):
 
 def test_rate_limit(setup):
     module, client = setup
-    for _ in range(10):
-        assert client.post('/login', headers={'origin': module.ORIGIN}, data={'password': 'bad'}, follow_redirects=False).status_code == 303
+    import time
+    module.failures.extend([time.monotonic()] * 10)  # trava por minuto (em memória), anterior ao bloqueio por 5 erros
     assert client.post('/login', headers={'origin': module.ORIGIN}, data={'password': module.PASSWORD}).status_code == 429
 
 
