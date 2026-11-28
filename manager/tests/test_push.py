@@ -91,4 +91,5 @@ def test_webpush_encrypts_and_signs_without_real_network(monkeypatch, tmp_path):
     assert len(sent) == 1
     assert sent[0][1]['headers']['Content-Encoding'] == 'aes128gcm'
     assert 'vapid' in sent[0][1]['headers']['Authorization'].lower()
+    assert sent[0][1]['headers']['Urgency'] == 'high'  # sem isso o Android segura o aviso até abrir o app
     assert b'secret' not in sent[0][1]['data']

@@ -106,7 +106,7 @@ def notify_pending(store: Path, access):
             # Um único push de resumo por rodada; o service worker usa a mesma tag e substitui a notificação anterior.
             payload = {'body': summary(events, new), 'tag': TAG, 'url': '/approvals'}
             try:
-                webpush(json.loads(value), json.dumps(payload), vapid_private_key=str(store / 'push-vapid.pem'), vapid_claims={'sub': 'https://localhost'}, timeout=10, ttl=3600)
+                webpush(json.loads(value), json.dumps(payload), vapid_private_key=str(store / 'push-vapid.pem'), vapid_claims={'sub': 'https://localhost'}, timeout=10, ttl=3600, headers=URGENT)
             except WebPushException as exc:
                 if exc.response is not None and exc.response.status_code in (404, 410):
                     db.execute('DELETE FROM subscriptions WHERE endpoint=?', (endpoint,))
@@ -119,6 +119,9 @@ def notify_pending(store: Path, access):
 
 
 TAG = 'whatsapp-mcp-manager'
+# Urgency: high vira prioridade alta no FCM; sem isso o Android segura o aviso (Doze) até o aparelho acordar,
+# por exemplo ao abrir o app. Aprovações precisam chegar com o app fechado e a tela apagada.
+URGENT = {'Urgency': 'high'}
 
 
 def send_now(store: Path, body: str, tag: str = 'whatsapp-mcp-assistant', url: str = '/chats') -> int:
@@ -130,7 +133,7 @@ def send_now(store: Path, body: str, tag: str = 'whatsapp-mcp-assistant', url: s
     with closing(database(store)) as db:
         for endpoint, value in db.execute('SELECT endpoint, value FROM subscriptions').fetchall():
             try:
-                webpush(json.loads(value), json.dumps({'body': body[:200], 'tag': tag, 'url': url}), vapid_private_key=str(store / 'push-vapid.pem'), vapid_claims={'sub': 'https://localhost'}, timeout=10, ttl=3600)
+                webpush(json.loads(value), json.dumps({'body': body[:200], 'tag': tag, 'url': url}), vapid_private_key=str(store / 'push-vapid.pem'), vapid_claims={'sub': 'https://localhost'}, timeout=10, ttl=3600, headers=URGENT)
                 delivered += 1
             except WebPushException as exc:
                 if exc.response is not None and exc.response.status_code in (404, 410):
