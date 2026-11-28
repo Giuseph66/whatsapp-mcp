@@ -44,6 +44,26 @@ def test_login_page_serves_its_assets_without_auth(setup):
     assert client.get('/static/nope.css').status_code == 404
 
 
+def test_pwa_is_installable_from_login_and_panel(setup):
+    import struct
+    module, client = setup
+    manifest = client.get('/static/manifest.webmanifest')
+    assert manifest.status_code == 200 and manifest.headers['content-type'].startswith('application/manifest+json')
+    data = manifest.json()
+    assert data['start_url'] == '/' and data['display'] == 'standalone'
+    purposes = {(icon['sizes'], icon['purpose']) for icon in data['icons']}
+    assert {('192x192', 'any'), ('512x512', 'any'), ('192x192', 'maskable'), ('512x512', 'maskable')} <= purposes
+    for icon in data['icons'] + [{'src': '/static/apple-touch-icon.png', 'sizes': '180x180'}, {'src': '/static/favicon-32.png', 'sizes': '32x32'}]:
+        response = client.get(icon['src'])
+        assert response.status_code == 200, icon['src']
+        assert response.content[:8] == b'\x89PNG\r\n\x1a\n' and '%dx%d' % struct.unpack('>II', response.content[16:24]) == icon['sizes']
+    assert client.get('/sw.js').headers['content-type'].startswith('application/javascript')
+    login_page = client.get('/').text
+    assert 'rel="manifest" href="/static/manifest.webmanifest" crossorigin="use-credentials"' in login_page and '/static/pwa.js' in login_page
+    client.post('/login', headers={'origin': module.ORIGIN}, data={'password': module.PASSWORD})
+    assert 'crossorigin="use-credentials"' in client.get('/').text
+
+
 def test_login_email_ignores_case_and_outer_spaces(setup):
     module, client = setup
     module.ensure_admin()

@@ -50,7 +50,28 @@ def test_pending_events_sent_once_without_sensitive_content(monkeypatch, tmp_pat
     monkeypatch.setattr(push, 'webpush', lambda *args, **kwargs: sent.append(json.loads(args[1])))
     push.notify_pending(tmp_path, access)
     push.notify_pending(tmp_path, access)
-    assert sent == [{'body': 'Há um envio aguardando aprovação.'}]
+    assert sent == [{'body': '1 envio aguardando aprovação.', 'tag': 'whatsapp-mcp-manager', 'url': '/approvals'}]
+
+
+def test_many_pending_events_become_one_summary_push(monkeypatch, tmp_path):
+    access = AccessStore(tmp_path / 'manager.db')
+    agent, _ = access.create_agent('Synthetic agent')
+    with access.connect() as db:
+        for n in range(100):
+            db.execute("INSERT INTO send_requests(id, agent_id, chat_jid, body, status) VALUES (?, ?, '123@s.whatsapp.net', 'private', 'pending')", (f's{n}', agent))
+        db.execute("INSERT INTO access_requests(id, agent_id, chat_jid, scope, status) VALUES ('a1', ?, '123@s.whatsapp.net', 'read', 'pending')", (agent,))
+    push.public_key(tmp_path)
+    push.subscribe(tmp_path, sample())
+    sent = []
+    monkeypatch.setattr(push, 'webpush', lambda *args, **kwargs: sent.append(json.loads(args[1])))
+    push.notify_pending(tmp_path, access)
+    assert [m['body'] for m in sent] == ['100 envios e 1 pedido de acesso aguardando aprovação.']
+    access.set_paused(agent, True)
+    push.notify_pending(tmp_path, access)
+    assert sent[-1]['body'] == '100 envios e 1 pedido de acesso aguardando aprovação. Um agente foi pausado ou bloqueado.'
+    assert len({m['tag'] for m in sent}) == 1
+    push.notify_pending(tmp_path, access)
+    assert len(sent) == 2
 
 
 def test_webpush_encrypts_and_signs_without_real_network(monkeypatch, tmp_path):

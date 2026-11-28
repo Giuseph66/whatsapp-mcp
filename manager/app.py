@@ -70,9 +70,9 @@ async def page(request: Request) -> Response:
 
 async def static(request: Request) -> Response:
     name = request.path_params['name']
-    if name not in ('app.css', 'app.js', 'drawer.css', 'drawer.js', 'login.css', 'login.js', 'media.js', 'theme.js', 'catalog.js', 'access.js', 'overview.js', 'views.css', 'views.js', 'pwa.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'):
+    if name not in ('app.css', 'app.js', 'drawer.css', 'drawer.js', 'login.css', 'login.js', 'media.js', 'theme.js', 'catalog.js', 'access.js', 'overview.js', 'views.css', 'views.js', 'pwa.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'favicon-32.png', 'badge-96.png'):
         return Response(status_code=404)
-    return FileResponse(STATIC / name)
+    return FileResponse(STATIC / name, media_type='application/manifest+json' if name.endswith('.webmanifest') else None)
 
 
 async def service_worker(request: Request) -> Response:

@@ -100,20 +100,40 @@ def notify_pending(store: Path, access):
     with closing(database(store)) as db:
         subscriptions = db.execute('SELECT endpoint, value FROM subscriptions').fetchall()
         for endpoint, value in subscriptions:
-            for event, body in events:
-                if db.execute('SELECT 1 FROM delivered WHERE endpoint=? AND event=?', (endpoint, event)).fetchone():
-                    continue
-                try:
-                    webpush(json.loads(value), json.dumps({'body': body}), vapid_private_key=str(store / 'push-vapid.pem'), vapid_claims={'sub': 'https://localhost'}, timeout=10, ttl=3600)
-                except WebPushException as exc:
-                    if exc.response is not None and exc.response.status_code in (404, 410):
-                        db.execute('DELETE FROM subscriptions WHERE endpoint=?', (endpoint,))
-                        db.commit()
-                    break
-                except (OSError, ValueError, RequestException):
-                    break
-                db.execute('INSERT OR IGNORE INTO delivered VALUES (?, ?)', (endpoint, event))
-                db.commit()
+            new = [event for event, _ in events if not db.execute('SELECT 1 FROM delivered WHERE endpoint=? AND event=?', (endpoint, event)).fetchone()]
+            if not new:
+                continue
+            # Um único push de resumo por rodada; o service worker usa a mesma tag e substitui a notificação anterior.
+            payload = {'body': summary(events, new), 'tag': TAG, 'url': '/approvals'}
+            try:
+                webpush(json.loads(value), json.dumps(payload), vapid_private_key=str(store / 'push-vapid.pem'), vapid_claims={'sub': 'https://localhost'}, timeout=10, ttl=3600)
+            except WebPushException as exc:
+                if exc.response is not None and exc.response.status_code in (404, 410):
+                    db.execute('DELETE FROM subscriptions WHERE endpoint=?', (endpoint,))
+                    db.commit()
+                continue
+            except (OSError, ValueError, RequestException):
+                continue
+            db.executemany('INSERT OR IGNORE INTO delivered VALUES (?, ?)', [(endpoint, event) for event in new])
+            db.commit()
+
+
+TAG = 'whatsapp-mcp-manager'
+
+
+def _count(n: int, one: str, many: str) -> str:
+    return f'{n} {one if n == 1 else many}'
+
+
+def summary(events, new) -> str:
+    """Resumo sem conteúdo de conversas: totais pendentes e aviso de pausa recente."""
+    sends = sum(1 for event, _ in events if event.startswith('send:'))
+    requests = sum(1 for event, _ in events if event.startswith('access:'))
+    items = ([_count(sends, 'envio', 'envios')] if sends else []) + ([_count(requests, 'pedido de acesso', 'pedidos de acesso')] if requests else [])
+    parts = [' e '.join(items) + ' aguardando aprovação.'] if items else []
+    if any(event.startswith('blocked:') for event in new):
+        parts.append('Um agente foi pausado ou bloqueado.')
+    return ' '.join(parts) or 'Há uma atualização no painel.'
 
 
 async def worker(store: Path, access):
