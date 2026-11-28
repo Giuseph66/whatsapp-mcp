@@ -373,3 +373,89 @@ def test_panel_pause_and_resume_keep_token_and_permissions(app_client):
     assert mcp.status_code == 401 and 'pausado' in mcp.json()['error']
     assert client.post(f'/api/agents/{agent}/resume', headers={'origin': module.ORIGIN}).status_code == 204
     assert store.authenticate(token) == agent and perms(store, agent, DM) == {'read_messages'}
+
+
+@pytest.mark.asyncio
+async def test_parallel_auto_sends_respect_hourly_cap_and_pause(tmp_path, monkeypatch):
+    store = make_store(tmp_path)
+    access_requests.save_settings(store, {'auto_max_per_hour': 2})
+    agent, token = _send_scope(store, tmp_path)
+    monkeypatch.setattr(secure, 'service', secure.SecureService(store, token, tmp_path / 'messages.db'))
+
+    async def slow_send(jid, body, media_path=None):
+        await asyncio.sleep(0.05)
+        return True, 'ID'
+    monkeypatch.setattr(secure, 'SENDER', slow_send)
+    results = await asyncio.gather(*(secure.send_message(DM, f'msg {n}') for n in range(5)))
+    assert sum(r['status'] == 'sent' for r in results) == 2
+    assert all(r['status'] == 'pending' for r in results if r['status'] != 'sent')
+    access_requests.save_settings(store, {'auto_max_per_hour': 50})
+    request = secure.service.request_send_message(DM, 'depois da pausa')
+    store.set_paused(agent, True)
+    import sending
+    assert await sending.execute(store, request['request_id'], 'approve', slow_send, actor=agent, require_auto=True) == (403, 'Agente pausado.')
+
+
+def test_attachments_follow_the_auto_media_setting(tmp_path):
+    store = make_store(tmp_path)
+    agent, _ = store.create_agent('Agente')
+    # padrão: anexo sai sem aprovação individual quando a conversa tem envio autorizado
+    assert access_requests.auto_block_reason(store, tmp_path / 'messages.db', agent, DM, '', 'audio') is None
+    access_requests.save_settings(store, {'auto_media': False})
+    assert 'anexos' in access_requests.auto_block_reason(store, tmp_path / 'messages.db', agent, DM, '', 'audio')
+    # as demais regras continuam valendo para anexos (ex.: grupos)
+    access_requests.save_settings(store, {'auto_media': True})
+    assert 'grupos' in access_requests.auto_block_reason(store, tmp_path / 'messages.db', agent, GROUP, '', 'image')
+
+
+class SendNotifier:
+    def __init__(self, answers):
+        self.answers, self.calls = answers, []
+
+    def available(self):
+        return True
+
+    async def ask(self, title, body, urgency, timeout):
+        return None
+
+    async def show(self, title, body, replace_id, on_id, actions=()):
+        return None
+
+    async def decide_send(self, title, body, urgency, timeout):
+        self.calls.append((title, body))
+        return next(answer for text, answer in self.answers.items() if text in body)
+
+
+@pytest.mark.asyncio
+async def test_pending_send_notification_sends_or_rejects(tmp_path, monkeypatch):
+    import sending
+    store = make_store(tmp_path)
+    agent, _ = store.create_agent('Agente')
+    store.grant(agent, 'send_text', DM)
+    with store.connect() as db:
+        for request_id, body in (('s1', 'pode <b>enviar</b>'), ('s2', 'não envie')):
+            db.execute("INSERT INTO send_requests (id, agent_id, chat_jid, body, status) VALUES (?, ?, ?, ?, 'pending')", (request_id, agent, DM, body))
+    sent = []
+
+    async def fake_bridge(store_dir, jid, body, media_path=None):
+        sent.append((jid, body))
+        return True, 'MSGID'
+    monkeypatch.setattr(sending, 'bridge_send', fake_bridge)
+    notifier = SendNotifier({'enviar': 'approve', 'não envie': 'reject'})
+    task = asyncio.create_task(access_requests.worker(store, tmp_path / 'messages.db', notifier, interval=0.05))
+    for _ in range(60):
+        await asyncio.sleep(0.05)
+        with store.connect() as db:
+            statuses = dict(db.execute("SELECT id, status FROM send_requests"))
+        if statuses == {'s1': 'sent', 's2': 'rejected'}:
+            break
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert statuses == {'s1': 'sent', 's2': 'rejected'}
+    assert sent == [(DM, 'pode <b>enviar</b>')]
+    titles = [title for title, _ in notifier.calls]
+    assert titles == ['Agente quer enviar para Giuseph'] * 2
+    assert '&lt;b&gt;' in notifier.calls[0][1]  # texto do agente escapado na notificação
+    with store.connect() as db:
+        actors = {row[0] for row in db.execute("SELECT actor FROM audit_events WHERE action IN ('send.approve', 'send.reject')")}
+    assert actors == {'notification'}

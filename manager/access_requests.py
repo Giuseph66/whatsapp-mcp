@@ -29,8 +29,12 @@ DEFAULTS = {
     'notify_desktop': True, 'urgency': 'critical', 'auto_send': True, 'expire_minutes': 30, 'cooldown_minutes': 10, 'max_pending': 5,
     # Regras do envio automático: fora delas, o envio fica pendente de aprovação humana.
     'auto_max_chars': 500, 'auto_max_per_hour': 5, 'auto_block_links': True, 'auto_block_groups': True, 'auto_suspicious_hours': 24,
+    # Anexos também saem sem aprovação individual quando a conversa tem envio autorizado (send_auto).
+    'auto_media': True,
     # Uma notificação por agente, atualizada no lugar, com o botão de pânico.
     'notify_activity': True,
+    # Uma notificação por envio pendente, com os botões Enviar / Recusar.
+    'notify_sends': True,
 }
 LIMITS = {'expire_minutes': (1, 1440), 'cooldown_minutes': (0, 1440), 'max_pending': (1, 50), 'auto_max_chars': (1, 4096), 'auto_max_per_hour': (0, 120), 'auto_suspicious_hours': (0, 720)}
 LINK = re.compile(r'(https?://|www\.|\b[a-z0-9-]{2,}\.(com|net|org|br|io|me|ly|co|app|xyz|info|link|site|online|gg|to)\b|wa\.me/)', re.IGNORECASE)
@@ -254,6 +258,26 @@ class DesktopNotifier:
         answer = out.decode(errors='replace').strip()
         return answer if answer in ('yes', 'no') else None
 
+    async def decide_send(self, title: str, body: str, urgency: str, timeout: float) -> str | None:
+        """Notificação de envio pendente com Enviar / Recusar. Devolve 'approve', 'reject' ou None."""
+        try:
+            process = await asyncio.create_subprocess_exec(
+                'notify-send', '--app-name=WhatsApp MCP', '--icon=mail-send', f'--urgency={urgency}',
+                '--action=approve=Enviar', '--action=reject=Recusar', title, body,
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        except OSError:
+            return None
+        try:
+            out, _ = await asyncio.wait_for(process.communicate(), timeout)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            with suppress(ProcessLookupError):
+                process.kill()
+            with suppress(Exception):
+                await process.wait()
+            raise
+        answer = out.decode(errors='replace').strip()
+        return answer if answer in ('approve', 'reject') else None
+
     async def show(self, title: str, body: str, replace_id: int | None, on_id, actions: tuple = ('block=Pausar agente',)) -> str | None:
         """Mostra/atualiza a notificação de atividade (mesmo ID); devolve a ação clicada ou None ao fechar."""
         args = ['notify-send', '--app-name=WhatsApp MCP', '--icon=mail-send', '--urgency=normal', '--print-id']
@@ -283,8 +307,8 @@ def auto_block_reason(store, messages_db: Path, agent_id: str, chat_jid: str, bo
     """Regras do envio automático. Devolve o motivo para exigir aprovação humana, ou None se pode sair."""
     import injection
     settings = get_settings(store)
-    if media_kind:
-        return 'anexos sempre exigem aprovação'
+    if media_kind and not settings['auto_media']:
+        return 'anexos exigem aprovação (configuração)'
     if settings['auto_block_groups'] and chat_jid.endswith('@g.us'):
         return 'envio automático desativado em grupos'
     if len(body) > settings['auto_max_chars']:
@@ -331,6 +355,8 @@ async def worker(store, messages_db: Path, notifier=None, interval: float = 2.0)
     """Expira pedidos antigos e notifica os novos. Reinício reenvia notificações pendentes."""
     notifier = notifier or DesktopNotifier()
     tasks: dict[str, asyncio.Task] = {}
+    send_tasks: dict[str, asyncio.Task] = {}
+    notified_sends: set[str] = set()
     activity = Activity(store, messages_db, notifier)
     with suppress(sqlite3.Error), store.connect() as db:
         db.execute("UPDATE access_requests SET notified_at = NULL WHERE status = 'pending'")
@@ -352,11 +378,20 @@ async def worker(store, messages_db: Path, notifier=None, interval: float = 2.0)
                         if claimed:
                             tasks[row['id']] = asyncio.create_task(_notify(store, notifier, row, settings))
                 activity.tick(settings['notify_activity'] and notifier.available())
+                # envios pendentes: uma notificação por envio, com Enviar / Recusar
+                sends = pending_sends(store, messages_db)
+                for request_id in [key for key, task in send_tasks.items() if task.done() or key not in sends]:
+                    send_tasks.pop(request_id).cancel()
+                if settings['notify_desktop'] and settings['notify_sends'] and hasattr(notifier, 'decide_send') and notifier.available():
+                    for request_id, row in sends.items():
+                        if request_id not in notified_sends:
+                            notified_sends.add(request_id)  # uma vez por processo; reinício notifica de novo
+                            send_tasks[request_id] = asyncio.create_task(_notify_send(store, messages_db, notifier, row, settings))
             await asyncio.sleep(interval)
     finally:
-        for task in tasks.values():
+        for task in [*tasks.values(), *send_tasks.values()]:
             task.cancel()
-        await asyncio.gather(*tasks.values(), return_exceptions=True)
+        await asyncio.gather(*tasks.values(), *send_tasks.values(), return_exceptions=True)
         await activity.close()
 
 
@@ -440,3 +475,36 @@ async def _notify(store, notifier, row: dict, settings: dict) -> None:
         answer = await notifier.ask(title, body, settings['urgency'], settings['expire_minutes'] * 60)
         if answer in ('yes', 'no'):
             await asyncio.to_thread(decide, store, row['id'], answer == 'yes', 'notification')
+
+
+MEDIA_LABELS = {'image': 'imagem', 'video': 'vídeo', 'audio': 'áudio', 'document': 'documento'}
+
+
+def pending_sends(store, messages_db: Path) -> dict[str, dict]:
+    """Envios de agentes aguardando aprovação humana."""
+    with store.connect() as db:
+        rows = db.execute("SELECT r.id, a.name, r.chat_jid, r.body, r.media_name, r.media_kind FROM send_requests r JOIN agents a ON a.id = r.agent_id WHERE r.status = 'pending' ORDER BY r.created_at").fetchall()
+    names = chat_names(messages_db, {row[2] for row in rows}) if rows else {}
+    return {row[0]: {'id': row[0], 'agent_name': row[1], 'chat_jid': row[2], 'chat_name': names.get(row[2], ''), 'body': row[3] or '', 'media_name': row[4], 'media_kind': row[5]} for row in rows}
+
+
+def send_notification_text(row: dict) -> tuple[str, str]:
+    """Mostra o que será enviado e para quem; texto do agente escapado e truncado (a notificação aceita marcação)."""
+    chat = row['chat_name'] or row['chat_jid']
+    title = f"{row['agent_name']} quer enviar para {chat}"[:120]
+    lines = [f"Para: {html.escape(chat)} ({html.escape(row['chat_jid'])})"]
+    text = ' '.join(row['body'].split())
+    lines.append(f'Mensagem: «{html.escape(text[:300])}{"…" if len(text) > 300 else ""}»' if text else 'Mensagem: (sem texto)')
+    if row['media_kind']:
+        lines.append(f"Anexo: {html.escape(row['media_name'] or 'arquivo')} ({MEDIA_LABELS.get(row['media_kind'], row['media_kind'])})")
+    return title, '\n'.join(lines)
+
+
+async def _notify_send(store, messages_db: Path, notifier, row: dict, settings: dict) -> None:
+    import sending  # import tardio: sending não depende deste módulo
+    title, body = send_notification_text(row)
+    with suppress(asyncio.TimeoutError):
+        answer = await notifier.decide_send(title, body, settings['urgency'], settings['expire_minutes'] * 60)
+        if answer in ('approve', 'reject'):
+            # mesmo caminho do botão do painel: revalida permissões e registra na auditoria
+            await sending.execute(store, row['id'], answer, lambda *args: sending.bridge_send(messages_db.parent, *args), actor='notification')
