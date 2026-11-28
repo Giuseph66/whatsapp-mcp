@@ -459,3 +459,31 @@ async def test_pending_send_notification_sends_or_rejects(tmp_path, monkeypatch)
     with store.connect() as db:
         actors = {row[0] for row in db.execute("SELECT actor FROM audit_events WHERE action IN ('send.approve', 'send.reject')")}
     assert actors == {'notification'}
+
+
+@pytest.mark.asyncio
+async def test_sent_tts_audio_keeps_its_source_text_as_transcription(tmp_path):
+    import sending
+    store = make_store(tmp_path)
+    agent, token = store.create_agent('Agente')
+    store.grant(agent, 'send_audio', DM)
+    with store.connect() as db:
+        db.execute("INSERT INTO send_requests (id, agent_id, chat_jid, body, status, media_kind, transcript) VALUES ('a1', ?, ?, '', 'pending', 'audio', 'Oi, aqui é o agente.')", (agent, DM))
+        db.execute("INSERT INTO send_requests (id, agent_id, chat_jid, body, status, media_kind, transcript) VALUES ('a2', ?, ?, '', 'pending', 'audio', 'Este não sai.')", (agent, DM))
+
+    async def ok(jid, body, media_path=None):
+        return True, 'AUDIO1'
+
+    async def lost(jid, body, media_path=None):
+        raise OSError('caiu')
+    assert await sending.execute(store, 'a1', 'approve', ok) == (200, 'sent')
+    assert await sending.execute(store, 'a2', 'approve', lost) == (200, 'unknown')
+    with store.connect() as db:
+        rows = db.execute('SELECT message_id, status, text, model FROM transcriptions').fetchall()
+    assert rows == [('AUDIO1', 'done', 'Oi, aqui é o agente.', 'texto-de-origem')]  # o incerto não ganha transcrição
+
+    # texto de origem só faz sentido para áudio
+    store.grant(agent, 'send_image', DM)
+    service = secure.SecureService(store, token, tmp_path / 'messages.db')
+    with pytest.raises(ValueError):
+        await service.request_file(DM, 'foto.png', 'image', '', 'não é áudio')

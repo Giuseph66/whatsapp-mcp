@@ -320,7 +320,7 @@ class SecureService:
                 unique = db.execute('INSERT OR IGNORE INTO mcp_message_access VALUES (?, ?, ?)', (agent, chat_jid, message_id)).rowcount if count else 0
                 db.execute('INSERT INTO mcp_calls (request_id, agent_id, tool, chat_jid, result_count, new_unique_count, duration_ms, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', (str(uuid.uuid4()), agent, 'download_media', audit_jid, count, unique, int((time.monotonic() - started) * 1000), status))
 
-    async def request_file(self, chat_jid: str, file_path: str, kind: str, caption: str = '') -> dict:
+    async def request_file(self, chat_jid: str, file_path: str, kind: str, caption: str = '', transcript: str = '') -> dict:
         started = time.monotonic()
         agent = self.access.authenticate(self.token)
         status = 'error'
@@ -333,6 +333,9 @@ class SecureService:
                 raise PermissionError('Acesso não autorizado')
             if not isinstance(caption, str) or len(caption) > 4096 or (kind == 'audio' and caption.strip()) or not isinstance(file_path, str) or len(file_path) > 4096:
                 raise ValueError('Arquivo ou legenda inválida')
+            # texto que gerou o áudio (TTS): vira a transcrição da mensagem quando ela sair, sem rodar o Whisper
+            if not isinstance(transcript, str) or len(transcript) > 8000 or (transcript.strip() and kind != 'audio'):
+                raise ValueError('Transcrição inválida')
             def copy():
                 source, filename = outbound.open_agent_input(file_path)
                 with source:
@@ -345,7 +348,7 @@ class SecureService:
                 if not permitted:
                     status = 'denied'
                     raise PermissionError('Acesso não autorizado')
-                db.execute("INSERT INTO send_requests (id, agent_id, chat_jid, body, status, media_path, media_name, media_sha256, media_kind) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)", (request_id, agent, chat_jid, caption, path, name, digest, actual_kind))
+                db.execute("INSERT INTO send_requests (id, agent_id, chat_jid, body, status, media_path, media_name, media_sha256, media_kind, transcript) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)", (request_id, agent, chat_jid, caption, path, name, digest, actual_kind, transcript.strip() or None))
             status = 'success'
             return {'request_id': request_id, 'status': 'pending', 'message': 'Anexo aguardando aprovação; nada foi enviado.'}
         finally:
@@ -613,10 +616,14 @@ async def send_file(chat_jid: str, file_path: str, caption: str = '') -> dict:
 
 
 @mcp.tool()
-async def send_audio_message(chat_jid: str, file_path: str, caption: str = '') -> dict:
-    """Solicita envio de áudio local autorizado; conversão Opus local e aprovação humana obrigatórias."""
+async def send_audio_message(chat_jid: str, file_path: str, caption: str = '', transcript: str = '') -> dict:
+    """Solicita envio de áudio local autorizado; conversão Opus local e aprovação humana obrigatórias.
+
+    transcript: se o áudio foi gerado a partir de um texto (voz sintetizada), envie esse texto aqui.
+    Ele vira a transcrição da mensagem assim que ela sair, e ninguém precisa retranscrever o áudio.
+    """
     svc = current_service()
-    return await svc.auto_send(chat_jid, await svc.request_file(chat_jid, file_path, 'audio', caption))
+    return await svc.auto_send(chat_jid, await svc.request_file(chat_jid, file_path, 'audio', caption, transcript))
 
 
 @mcp.tool()

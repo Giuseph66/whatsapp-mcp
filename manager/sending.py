@@ -70,4 +70,9 @@ async def execute(store, request_id: str, action: str, sender: Sender, actor: st
     with store.connect() as db:
         db.execute("UPDATE send_requests SET status = ?, message_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'sending'", (final, message_id, request_id))
         db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('system', 'send.result', ?, ?, ?)", (request_id, jid, final))
+        if final == 'sent' and message_id and media_kind == 'audio':
+            # áudio gerado a partir de texto: o próprio texto é a transcrição; ninguém precisa retranscrever
+            transcript = db.execute('SELECT transcript FROM send_requests WHERE id = ?', (request_id,)).fetchone()[0]
+            if transcript:
+                db.execute("INSERT INTO transcriptions (chat_jid, message_id, status, text, model) VALUES (?, ?, 'done', ?, 'texto-de-origem') ON CONFLICT(chat_jid, message_id) DO UPDATE SET status = 'done', text = excluded.text, model = excluded.model, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", (jid, message_id, transcript))
     return 200, final

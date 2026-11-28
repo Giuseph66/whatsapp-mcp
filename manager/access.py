@@ -26,9 +26,9 @@ class AccessStore:
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             version = db.execute('PRAGMA user_version').fetchone()[0]
-            if version > 13:
+            if version > 14:
                 raise RuntimeError('Versão de banco de controle desconhecida')
-            for target, filename in ((1, '001_initial.sql'), (2, '002_send_requests.sql'), (3, '003_send_media.sql'), (4, '004_admin_sessions.sql'), (5, '005_admin_users.sql'), (6, '006_transcriptions.sql'), (7, '007_catalog.sql'), (8, '008_auto_transcribe.sql'), (9, '009_transcription_origin.sql'), (10, '010_settings.sql'), (11, '011_transcription_generation.sql'), (12, '012_access_requests.sql'), (13, '013_agent_pause.sql')):
+            for target, filename in ((1, '001_initial.sql'), (2, '002_send_requests.sql'), (3, '003_send_media.sql'), (4, '004_admin_sessions.sql'), (5, '005_admin_users.sql'), (6, '006_transcriptions.sql'), (7, '007_catalog.sql'), (8, '008_auto_transcribe.sql'), (9, '009_transcription_origin.sql'), (10, '010_settings.sql'), (11, '011_transcription_generation.sql'), (12, '012_access_requests.sql'), (13, '013_agent_pause.sql'), (14, '014_send_transcript.sql')):
                 if version < target:
                     migration = (MIGRATIONS / filename).read_text(encoding='utf-8')
                     for statement in migration.split(';'):
