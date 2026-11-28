@@ -73,7 +73,7 @@ async def page(request: Request) -> Response:
 
 async def static(request: Request) -> Response:
     name = request.path_params['name']
-    if name not in ('app.css', 'app.js', 'drawer.css', 'drawer.js', 'login.css', 'login.js', 'media.js', 'theme.js', 'catalog.js', 'access.js', 'overview.js', 'views.css', 'views.js', 'pwa.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'favicon-32.png', 'badge-96.png', 'personality.js', 'takeover.js', 'schedules.js'):
+    if name not in ('app.css', 'app.js', 'drawer.css', 'drawer.js', 'login.css', 'login.js', 'media.js', 'theme.js', 'catalog.js', 'access.js', 'overview.js', 'views.css', 'views.js', 'pwa.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'favicon-32.png', 'badge-96.png', 'personality.js', 'takeover.js', 'schedules.js', 'chatroute.js'):
         return Response(status_code=404)
     return FileResponse(STATIC / name, media_type='application/manifest+json' if name.endswith('.webmanifest') else None)
 
@@ -122,6 +122,64 @@ async def assistant_chat_endpoint(request: Request) -> Response:
         return JSONResponse({'takeover': takeover})
     except (ValueError, AttributeError, json.JSONDecodeError) as error:
         return JSONResponse({'error': str(error) or 'Dados inválidos'}, status_code=400)
+
+
+async def notes_endpoint(request: Request) -> Response:
+    """Instruções do dono por contato (mini chat): texto ou áudio, lidas pelo assistente como contexto."""
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    store = agent_store()
+    if request.method == 'GET':
+        jid = request.query_params.get('chat_jid', '')
+        return JSONResponse({'notes': assistant.list_notes(store, jid) if len(jid) <= 120 else []})
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    try:
+        if int(request.headers.get('content-length', '0')) > 20000:
+            raise ValueError('Dados inválidos')
+        data = await request.json()
+        return JSONResponse({'note': assistant.add_text_note(store, data.get('chat_jid'), data.get('text'))})
+    except (ValueError, AttributeError, json.JSONDecodeError) as error:
+        return JSONResponse({'error': str(error) or 'Dados inválidos'}, status_code=400)
+
+
+async def note_audio_upload(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    try:
+        size = int(request.headers.get('content-length', '0'))
+        if size <= 0 or size > assistant.NOTE_MAX_BYTES + 65536:
+            return JSONResponse({'error': 'Áudio maior que 10 MiB'}, status_code=413)
+        form = await request.form(max_files=1, max_fields=2)
+        jid, upload = form.get('chat_jid'), form.get('file')
+        if not isinstance(jid, str) or not upload or not hasattr(upload, 'read'):
+            raise ValueError('Dados inválidos')
+        content = await upload.read(assistant.NOTE_MAX_BYTES + 1)
+        note = await asyncio.to_thread(assistant.add_audio_note, agent_store(), STORE, jid, content, upload.content_type or '')
+        return JSONResponse({'note': note})
+    except ValueError as error:
+        return JSONResponse({'error': str(error) or 'Dados inválidos'}, status_code=400)
+
+
+async def note_audio_file(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    found = assistant.note_audio(agent_store(), STORE, request.path_params['note_id'])
+    if not found:
+        return Response(status_code=404)
+    return FileResponse(found[0], media_type=found[1])
+
+
+async def note_delete(request: Request) -> Response:
+    if not authenticated(request):
+        return JSONResponse({'error': 'Não autenticado'}, status_code=401)
+    if request.headers.get('origin') != ORIGIN:
+        return JSONResponse({'error': 'Origem inválida'}, status_code=403)
+    if not assistant.delete_note(agent_store(), STORE, request.path_params['note_id']):
+        return JSONResponse({'error': 'Instrução não encontrada'}, status_code=404)
+    return Response(status_code=204)
 
 
 async def schedules_endpoint(request: Request) -> Response:
@@ -1001,7 +1059,7 @@ http_mcp = secure_mcp.create_http_mcp()
 http_mcp_app = http_mcp.streamable_http_app()
 
 app = Starlette(
-    routes=[Route('/api/push', push_settings, methods=['GET', 'POST', 'DELETE']), Route('/api/personality', personality_endpoint, methods=['GET', 'POST']), Route('/api/assistant', assistant_endpoint, methods=['GET', 'POST']), Route('/api/assistant/chat', assistant_chat_endpoint, methods=['GET', 'POST']), Route('/api/assistant/jobs/claim', assistant_job_claim, methods=['POST']), Route('/api/assistant/jobs/{job_id}/finish', assistant_job_finish, methods=['POST']), Route('/sw.js', service_worker), Route('/', page), Route('/chats', page), Route('/agents', page), Route('/activity', page), Route('/approvals', page), Route('/schedules', page), Route('/api/schedules', schedules_endpoint, methods=['GET', 'POST']), Route('/api/schedules/{schedule_id}/{action}', schedule_action, methods=['POST']), Route('/settings', page), Route('/transcriptions', page), Route('/contacts', page), Route('/groups', page), Route('/projects', page), Route('/login', login, methods=['POST']), Route('/logout', logout, methods=['POST']), Route('/api/status', status), Route('/api/health', health), Route('/api/me', me), Route('/api/password', change_password, methods=['POST']), Route('/api/media', make_media_endpoint(MediaService(STORE), authenticated)), Route('/api/chats', chats), Route('/api/chats/export', export_chat), Route('/api/activity', activity), Route('/api/contacts', contacts_endpoint, methods=['GET', 'POST']), Route('/api/projects', projects_endpoint, methods=['GET', 'POST']), Route('/api/projects/{project_id}/{action}', project_action, methods=['POST']), Route('/api/transcriptions', transcription_endpoint, methods=['GET', 'POST']), Route('/api/models', models_endpoint, methods=['GET', 'POST']), Route('/api/transcriptions/list', transcription_list), Route('/api/approvals', approvals), Route('/api/access-requests', access_requests_endpoint), Route('/api/access-requests/settings', access_settings_endpoint, methods=['POST']), Route('/api/access-requests/{request_id}/{action}', access_request_action, methods=['POST']), Route('/api/approvals/{request_id}/attachment', approval_attachment), Route('/api/approvals/{request_id}/{action}', approval_action, methods=['POST']), Route('/api/messages/send', manual_send, methods=['POST']), Route('/api/attachments/send', manual_attachment, methods=['POST']), Route('/api/agents', agents, methods=['GET', 'POST']), Route('/api/agents/{agent_id}/{action}', agent_action, methods=['POST']), Route('/api/messages', messages), Route('/api/qr', qr), Route('/api/reconnect', reconnect, methods=['POST']), Route('/static/{name}', static), Mount('/', app=http_mcp_app)],
+    routes=[Route('/api/push', push_settings, methods=['GET', 'POST', 'DELETE']), Route('/api/personality', personality_endpoint, methods=['GET', 'POST']), Route('/api/assistant', assistant_endpoint, methods=['GET', 'POST']), Route('/api/assistant/chat', assistant_chat_endpoint, methods=['GET', 'POST']), Route('/api/assistant/notes', notes_endpoint, methods=['GET', 'POST']), Route('/api/assistant/notes/audio', note_audio_upload, methods=['POST']), Route('/api/assistant/notes/{note_id}/audio', note_audio_file), Route('/api/assistant/notes/{note_id}/delete', note_delete, methods=['POST']), Route('/api/assistant/jobs/claim', assistant_job_claim, methods=['POST']), Route('/api/assistant/jobs/{job_id}/finish', assistant_job_finish, methods=['POST']), Route('/sw.js', service_worker), Route('/', page), Route('/chats', page), Route('/agents', page), Route('/activity', page), Route('/approvals', page), Route('/schedules', page), Route('/api/schedules', schedules_endpoint, methods=['GET', 'POST']), Route('/api/schedules/{schedule_id}/{action}', schedule_action, methods=['POST']), Route('/settings', page), Route('/transcriptions', page), Route('/contacts', page), Route('/groups', page), Route('/projects', page), Route('/login', login, methods=['POST']), Route('/logout', logout, methods=['POST']), Route('/api/status', status), Route('/api/health', health), Route('/api/me', me), Route('/api/password', change_password, methods=['POST']), Route('/api/media', make_media_endpoint(MediaService(STORE), authenticated)), Route('/api/chats', chats), Route('/api/chats/export', export_chat), Route('/api/activity', activity), Route('/api/contacts', contacts_endpoint, methods=['GET', 'POST']), Route('/api/projects', projects_endpoint, methods=['GET', 'POST']), Route('/api/projects/{project_id}/{action}', project_action, methods=['POST']), Route('/api/transcriptions', transcription_endpoint, methods=['GET', 'POST']), Route('/api/models', models_endpoint, methods=['GET', 'POST']), Route('/api/transcriptions/list', transcription_list), Route('/api/approvals', approvals), Route('/api/access-requests', access_requests_endpoint), Route('/api/access-requests/settings', access_settings_endpoint, methods=['POST']), Route('/api/access-requests/{request_id}/{action}', access_request_action, methods=['POST']), Route('/api/approvals/{request_id}/attachment', approval_attachment), Route('/api/approvals/{request_id}/{action}', approval_action, methods=['POST']), Route('/api/messages/send', manual_send, methods=['POST']), Route('/api/attachments/send', manual_attachment, methods=['POST']), Route('/api/agents', agents, methods=['GET', 'POST']), Route('/api/agents/{agent_id}/{action}', agent_action, methods=['POST']), Route('/api/messages', messages), Route('/api/qr', qr), Route('/api/reconnect', reconnect, methods=['POST']), Route('/static/{name}', static), Mount('/', app=http_mcp_app)],
     middleware=[Middleware(BaseHTTPMiddleware, dispatch=protect)],
     lifespan=lifespan,
 )

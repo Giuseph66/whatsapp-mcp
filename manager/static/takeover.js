@@ -91,7 +91,8 @@
       const jid = (savedChat() || {}).jid;
       confirm.disabled = true; feedback.textContent = 'Salvando…';
       try {
-        const data = await post('/api/assistant/chat', {chat_jid: jid, action: mode === 'start' ? 'start' : 'instructions', instructions: text.value});
+        const data = mode === 'start' ? await post('/api/assistant/chat', {chat_jid: jid, action: 'start'}) : await post('/api/assistant/chat', {chat_jid: jid, action: 'instructions', instructions: text.value});
+        if (mode === 'start' && text.value.trim()) await post('/api/assistant/notes', {chat_jid: jid, text: text.value});
         state.takeover = data.takeover; render(); dialog.close();
       } catch (error) { feedback.textContent = error.message; }
       confirm.disabled = false;
@@ -108,12 +109,111 @@
       if (!chat || !personal(chat.jid) || !addItem) return;
       if (state.jid === chat.jid && state.takeover) {
         addItem('agent', 'Parar o assistente', stopTakeover, 'Você volta a responder esta conversa');
-        addItem('agent', 'Instruções para o assistente', () => open('instructions'), 'O que ele deve saber ou combinar');
       } else {
         addItem('agent', 'Assistente assumir conversa', () => open('start'), 'Ele responde no seu estilo e te chama quando precisar');
       }
+      addItem('agent', 'Instruções do contato', () => openNotes(chat), 'Texto ou áudio que o assistente lê como contexto');
     });
     refresh();
+
+    // ---------------- instruções do contato (mini chat) ----------------
+    const notes = el('dialog', 'msg-sheet notes-sheet');
+    notes.setAttribute('aria-label', 'Instruções do contato');
+    const notesHead = el('div', 'sheet-head');
+    const notesTitle = el('h2', '', 'Instruções do contato');
+    notesHead.append(notesTitle);
+    const notesHelp = el('p', 'sheet-note', 'O assistente lê estas instruções como contexto ao responder este contato (não copia o texto). Valem também para atendimentos futuros.');
+    const thread = el('div', 'notes-thread');
+    Object.assign(thread.style, {display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '45vh', overflowY: 'auto', padding: '8px 16px'});
+    const composer = el('form', 'notes-composer');
+    Object.assign(composer.style, {display: 'flex', gap: '8px', alignItems: 'flex-end', padding: '8px 16px 16px'});
+    const input = el('textarea');
+    input.rows = 2; input.maxLength = 4000; input.placeholder = 'Ex.: cobramos 80 R$ a modelagem e 9 R$ por peça; entrega sexta';
+    input.setAttribute('aria-label', 'Escrever instrução');
+    Object.assign(input.style, {flex: '1', minHeight: '44px', boxSizing: 'border-box', resize: 'vertical', font: 'inherit', padding: '10px', border: '1px solid #cad7cc', borderRadius: '8px'});
+    const mic = el('button', 'quiet', '🎤'); mic.type = 'button'; mic.setAttribute('aria-label', 'Gravar instrução por áudio');
+    const sendNote = el('button', '', 'Enviar'); sendNote.type = 'submit';
+    for (const b of [mic, sendNote]) Object.assign(b.style, {width: 'auto', margin: '0', minHeight: '44px'});
+    composer.append(input, mic, sendNote);
+    const notesStatus = el('p', 'sheet-note'); notesStatus.setAttribute('role', 'status');
+    notes.append(el('div', 'sheet-grip'), notesHead, notesHelp, thread, composer, notesStatus);
+    document.body.append(notes);
+    notes.addEventListener('click', (event) => { if (event.target === notes) notes.close(); });
+    let notesChat = null, notesTimer = null;
+
+    function bubble(note) {
+      const item = el('div', 'note-bubble');
+      Object.assign(item.style, {alignSelf: 'flex-end', maxWidth: '85%', background: 'rgb(40 116 86 / .16)', borderRadius: '12px 12px 4px 12px', padding: '8px 10px'});
+      if (note.kind === 'audio') {
+        const audio = el('audio'); audio.controls = true; audio.preload = 'none'; audio.src = '/api/assistant/notes/' + encodeURIComponent(note.id) + '/audio';
+        Object.assign(audio.style, {width: '100%', maxWidth: '260px', display: 'block'});
+        item.append(audio);
+        item.append(el('p', 'muted', note.status === 'transcribing' ? 'Transcrevendo…' : note.text));
+      } else item.append(el('p', '', note.text));
+      const meta = el('small', 'muted', new Date(note.created_at).toLocaleString('pt-BR', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}) + ' · ');
+      const remove = el('button', 'quiet', 'apagar'); remove.type = 'button';
+      Object.assign(remove.style, {width: 'auto', margin: '0', padding: '0 4px', border: '0', fontSize: '12px'});
+      remove.addEventListener('click', async () => {
+        if (!confirm('Apagar esta instrução?')) return;
+        await fetch('/api/assistant/notes/' + encodeURIComponent(note.id) + '/delete', {method: 'POST'}); loadNotes();
+      });
+      meta.append(remove);
+      item.append(meta);
+      return item;
+    }
+    async function loadNotes() {
+      if (!notesChat) return;
+      try {
+        const r = await fetch('/api/assistant/notes?chat_jid=' + encodeURIComponent(notesChat.jid));
+        if (!r.ok) throw Error();
+        const items = (await r.json()).notes;
+        thread.replaceChildren();
+        if (!items.length) thread.append(el('p', 'empty', 'Nenhuma instrução ainda.'));
+        for (const note of items) thread.append(bubble(note));
+        thread.scrollTop = thread.scrollHeight;
+        clearTimeout(notesTimer);
+        if (items.some((n) => n.status === 'transcribing') && notes.open) notesTimer = setTimeout(loadNotes, 4000);
+      } catch (_) { notesStatus.textContent = 'Não foi possível carregar as instruções.'; }
+    }
+    function openNotes(chat) {
+      notesChat = chat; notesStatus.textContent = '';
+      notesTitle.textContent = 'Instruções · ' + (chat.name || chat.jid.split('@')[0]);
+      notes.showModal(); loadNotes();
+    }
+    composer.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!input.value.trim()) return;
+      sendNote.disabled = true;
+      try { await post('/api/assistant/notes', {chat_jid: notesChat.jid, text: input.value}); input.value = ''; notesStatus.textContent = ''; loadNotes(); }
+      catch (error) { notesStatus.textContent = error.message; }
+      sendNote.disabled = false;
+    });
+
+    // gravação: toque para começar, toque de novo para enviar
+    let recorder = null, chunks = [];
+    mic.addEventListener('click', async () => {
+      if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
+      if (!navigator.mediaDevices || !window.MediaRecorder) { notesStatus.textContent = 'Gravação de áudio indisponível neste navegador.'; return; }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+        const type = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
+        recorder = new MediaRecorder(stream, type ? {mimeType: type} : undefined); chunks = [];
+        recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+        recorder.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          mic.textContent = '🎤'; notesStatus.textContent = 'Enviando áudio…';
+          const blob = new Blob(chunks, {type: (recorder.mimeType || 'audio/webm')});
+          const form = new FormData(); form.append('chat_jid', notesChat.jid); form.append('file', blob, 'instrucao');
+          try {
+            const r = await fetch('/api/assistant/notes/audio', {method: 'POST', body: form});
+            const data = await r.json().catch(() => ({})); if (!r.ok) throw Error(data.error || 'Falha ao enviar o áudio.');
+            notesStatus.textContent = 'Áudio enviado; transcrevendo…'; loadNotes();
+          } catch (error) { notesStatus.textContent = error.message; }
+        };
+        recorder.start(); mic.textContent = '⏹'; notesStatus.textContent = 'Gravando… toque em ⏹ para enviar.';
+      } catch (_) { notesStatus.textContent = 'Permita o uso do microfone para gravar.'; }
+    });
+    notes.addEventListener('close', () => { if (recorder && recorder.state === 'recording') recorder.stop(); clearTimeout(notesTimer); });
   }
 
   // ---------------- configurações ----------------

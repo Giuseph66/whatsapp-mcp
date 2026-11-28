@@ -317,7 +317,7 @@ function initTranscriptions() {
       for (const row of data.transcriptions) {
         const item = document.createElement('article'), title = document.createElement('strong'), text = document.createElement('p'), link = document.createElement('a'); item.className = 'audit-row';
         title.textContent = row.chat_jid + ' · ' + row.status; text.textContent = row.text || (row.status === 'error' ? 'Falha ao transcrever.' : 'Aguardando processamento.');
-        link.href = '/chats'; link.textContent = 'Abrir conversa'; link.addEventListener('click', () => { try {localStorage.setItem('selectedChat', JSON.stringify({jid: row.chat_jid, name: row.chat_jid}));} catch (_) {} });
+        link.href = '/chats?c=' + encodeURIComponent(row.chat_jid); link.textContent = 'Abrir conversa'; link.addEventListener('click', () => { try {localStorage.setItem('selectedChat', JSON.stringify({jid: row.chat_jid, name: row.chat_jid}));} catch (_) {} });
         item.append(title, text, link); list.append(item);
       }
     } catch (_) { list.textContent = 'Não foi possível carregar as transcrições.'; }

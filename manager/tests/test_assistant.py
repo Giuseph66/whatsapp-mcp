@@ -309,3 +309,48 @@ def test_gateways_block_job_api():
     scope = {'type': 'http', 'method': 'POST', 'path': '/api/assistant/jobs/claim', 'client': ('127.0.0.1', 1), 'headers': [(b'host', b'painel.exemplo.com')]}
     aio.run(gateway(scope, receive, send))
     assert sent[0]['status'] == 404
+
+
+def test_owner_notes_text_audio_and_context(tmp_path, monkeypatch):
+    store = make_store(tmp_path, [('m1', CLIENT, 'oi', '-1 minutes', 0, '')])
+    with pytest.raises(ValueError):
+        assistant.add_text_note(store, '123-456@g.us', 'grupo não')
+    with pytest.raises(ValueError):
+        assistant.add_text_note(store, CLIENT, '  ')
+    assistant.add_text_note(store, CLIENT, 'cobramos 80 R$ a modelagem')
+    with pytest.raises(ValueError):
+        assistant.add_audio_note(store, tmp_path, CLIENT, b'x', 'video/mp4')
+    audio = assistant.add_audio_note(store, tmp_path, CLIENT, b'OggS-fake', 'audio/webm;codecs=opus')
+    assert audio['status'] == 'transcribing'
+    path, kind = assistant.note_audio(store, tmp_path, audio['id'])
+    assert path.read_bytes() == b'OggS-fake' and kind == 'audio/webm' and oct(path.stat().st_mode)[-3:] == '600'
+    import transcriptions
+    monkeypatch.setattr(transcriptions, 'recognize', lambda source, work, model: 'entrega fica pra sexta')
+    monkeypatch.setattr(transcriptions, 'selected_model', lambda store: Path('/modelo'))
+    assert assistant.transcribe_pending_note(store, tmp_path) and not assistant.transcribe_pending_note(store, tmp_path)
+    block = assistant.notes_block(store, CLIENT)
+    assert 'cobramos 80 R$' in block and 'por áudio] entrega fica pra sexta' in block and 'não copie literalmente' in block
+    takeover = assistant.start(store, tmp_path / 'messages.db', CLIENT)
+    prompt = assistant.cli_prompt(store, tmp_path / 'messages.db', takeover, assistant.get_settings(store))
+    assert 'entrega fica pra sexta' in prompt  # o agente recebe o contexto do dono no próximo turno
+    assert assistant.delete_note(store, tmp_path, audio['id']) and not path.exists()
+    assert [n['kind'] for n in assistant.list_notes(store, CLIENT)] == ['text']
+
+
+def test_notes_panel_endpoints(client):
+    module, http = client
+    assert http.get('/api/assistant/notes', params={'chat_jid': CLIENT}).status_code == 401
+    http.post('/login', headers={'origin': module.ORIGIN}, data={'password': module.PASSWORD})
+    origin = {'origin': module.ORIGIN}
+    assert http.post('/api/assistant/notes', json={'chat_jid': CLIENT, 'text': 'oi'}).status_code == 403
+    note = http.post('/api/assistant/notes', headers=origin, json={'chat_jid': CLIENT, 'text': 'nós fizemos o protótipo'}).json()['note']
+    up = http.post('/api/assistant/notes/audio', headers=origin, data={'chat_jid': CLIENT}, files={'file': ('instrucao', b'fake-audio', 'audio/webm;codecs=opus')})
+    assert up.status_code == 200 and up.json()['note']['kind'] == 'audio'
+    audio_id = up.json()['note']['id']
+    got = http.get(f'/api/assistant/notes/{audio_id}/audio')
+    assert got.status_code == 200 and got.content == b'fake-audio' and got.headers['content-type'].startswith('audio/webm')
+    assert [n['id'] for n in http.get('/api/assistant/notes', params={'chat_jid': CLIENT}).json()['notes']] == [note['id'], audio_id]
+    assert http.post(f"/api/assistant/notes/{note['id']}/delete", headers=origin).status_code == 204
+    assert http.post(f"/api/assistant/notes/{note['id']}/delete", headers=origin).status_code == 404
+    for asset in ('chatroute.js', 'schedules.js', 'takeover.js'):
+        assert http.get(f'/static/{asset}').status_code == 200
