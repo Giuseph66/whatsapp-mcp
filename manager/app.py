@@ -382,7 +382,7 @@ async def login(request: Request) -> Response:
         db.execute('DELETE FROM admin_sessions WHERE expires_at <= ?', (int(time.time()),))
         db.execute('INSERT INTO admin_sessions (token_hash, expires_at) VALUES (?, ?)', (session_hash(token), int(time.time()) + SESSION_LIFETIME))
     response = RedirectResponse('/', status_code=303)
-    response.set_cookie('manager_session', token, httponly=True, samesite='strict', secure=request.url.scheme == 'https', max_age=SESSION_LIFETIME, path='/')
+    response.set_cookie('manager_session', token, httponly=True, samesite='lax', secure=request.url.scheme == 'https', max_age=SESSION_LIFETIME, path='/')
     return response
 
 

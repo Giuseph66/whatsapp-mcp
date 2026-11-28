@@ -452,3 +452,12 @@ def test_models_require_auth_and_origin(setup, monkeypatch, tmp_path):
     assert client.post('/api/models', headers={'origin':module.ORIGIN}, json={'model':'../secret'}).status_code == 400
     assert client.post('/api/models', headers={'origin':module.ORIGIN}, json={'model':'ggml-small.bin'}).status_code == 204
     assert client.get('/api/models').json()['selected'] == 'ggml-small.bin'
+
+
+def test_session_cookie_survives_navigation_from_outside_the_app(setup):
+    module, client = setup
+    response = client.post('/login', headers={'origin': module.ORIGIN}, data={'password': module.PASSWORD}, follow_redirects=False)
+    cookie = response.headers['set-cookie'].lower()
+    assert 'samesite=lax' in cookie and 'httponly' in cookie and 'max-age=2592000' in cookie  # 30 dias, sem Strict
+    # Cookie derrubado pela origem cruzada só pode atingir leituras: mudanças continuam exigindo POST com Origin conferido.
+    assert client.post('/api/agents', json={'name': 'x'}).status_code == 403
