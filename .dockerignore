@@ -1,0 +1,13 @@
+.git
+**/__pycache__
+**/.pytest_cache
+**/.venv
+whatsapp-bridge/store
+whatsapp-bridge/whatsapp-bridge
+whatsapp-bridge/whatsapp-bridge.next
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.log
