@@ -4,6 +4,37 @@
   const VIA = {admin: 'pelo painel', notification: 'pela notificação', timeout: 'por tempo', system: 'pelo sistema'};
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
 
+  // Cartão padrão das aprovações (pedidos de acesso e envios): cabeçalho com estado, linhas rotuladas, ações no rodapé.
+  const when = (iso) => { const d = new Date(iso); return isNaN(d) ? String(iso || '') : d.toLocaleString('pt-BR', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}); };
+  function who(name, jid) {
+    const [user, host = ''] = String(jid).split('@');
+    const kind = host === 'g.us' ? 'Grupo' : host === 'lid' ? 'Contato com ID oculto' : /^\d{8,}$/.test(user) ? '+' + user : String(jid);
+    return {main: name || kind, sub: name ? kind : (host === 'g.us' || host === 'lid' ? jid : '')};
+  }
+  function approvalCard({agent, kicker, status, tone, time, rows}) {
+    const item = el('section', 'agent-item apv apv-' + tone);
+    const head = el('header', 'apv-head'), name = el('div', 'apv-agent');
+    name.append(el('span', 'apv-kicker', kicker), el('h3', '', agent));
+    head.append(name, el('span', 'apv-status', status));
+    item.append(head);
+    const list = el('dl', 'apv-rows');
+    for (const [label, content, cls] of rows) {
+      const dd = el('dd', cls || ''); if (content instanceof Node) dd.append(content); else dd.textContent = content;
+      list.append(el('dt', '', label), dd);
+    }
+    item.append(list, el('p', 'apv-time', time));
+    item.actions = el('div', 'apv-actions');
+    item.append(item.actions);
+    item.notice = (text, cls = 'error') => item.insertBefore(el('p', cls, text), item.actions);
+    return item;
+  }
+  function chatCell(name, jid) {
+    const w = who(name, jid), cell = el('span', 'apv-chat'); cell.title = jid;
+    cell.append(el('strong', '', w.main)); if (w.sub) cell.append(el('span', 'apv-sub', w.sub));
+    return cell;
+  }
+  window.approvalCard = approvalCard; window.approvalChat = chatCell; window.approvalWhen = when;
+
   function initRequests(view) {
     const list = view.querySelector('#approval-panel-acesso .agent-list');
     if (!list) return;
@@ -22,12 +53,16 @@
         view.querySelector('#approval-tab-acesso').textContent = pendingCount ? `Pedidos de acesso (${pendingCount})` : 'Pedidos de acesso';
         if (!rows.length) list.append(el('p', 'empty', 'Nenhum pedido de acesso.'));
         for (const req of rows) {
-          const item = el('section', 'agent-item');
-          const chat = req.chat_name ? req.chat_name + ' (' + req.chat_jid + ')' : req.chat_jid;
-          item.append(el('h2', '', (req.status === 'pending' ? '' : STATUS[req.status] + ' · ') + req.agent_name + ' → ' + chat));
-          item.append(el('p', 'approval-body', req.label));
-          if (req.reason) item.append(el('p', 'muted', 'Motivo segundo o agente: «' + req.reason + '»'));
-          item.append(el('p', 'muted', req.created_at + (req.decided_via ? ' · decidido ' + (VIA[req.decided_via] || req.decided_via) : '') + ' · permissões: ' + req.permissions.join(', ')));
+          const tone = {pending: 'warn', approved: 'ok', rejected: 'bad', expired: 'idle'}[req.status] || 'idle';
+          const chat = (req.chat_name ? req.chat_name + ' (' + req.chat_jid + ')' : req.chat_jid);
+          const fields = [['Conversa', chatCell(req.chat_name, req.chat_jid)], ['Acesso pedido', req.label]];
+          if (req.reason) fields.push(['Motivo dado pelo agente', '«' + req.reason + '»', 'apv-quote']);
+          const done = req.status === 'pending' ? '' : ' · decidido ' + (VIA[req.decided_via] || req.decided_via || '');
+          const item = approvalCard({agent: req.agent_name, kicker: 'Pedido de acesso', status: STATUS[req.status] || req.status, tone, time: 'Pedido em ' + when(req.created_at) + done, rows: fields});
+          const permTitle = {pending: 'Permissões que serão concedidas', approved: 'Permissões concedidas'}[req.status] || 'Permissões pedidas';
+          const perms = el('details', 'apv-perms'); perms.append(el('summary', '', permTitle + ' (' + req.permissions.length + ')'));
+          const chips = el('p', 'apv-chips'); for (const p of req.permissions) chips.append(el('code', '', p)); perms.append(chips);
+          item.insertBefore(perms, item.actions);
           if (req.status === 'pending') for (const [label, action] of [['Autorizar conversa', 'approve'], ['Recusar', 'reject']]) {
             const button = el('button', action === 'reject' ? 'quiet approval-button' : 'approval-button', label);
             button.addEventListener('click', async () => {
@@ -35,10 +70,10 @@
               if (action === 'approve' && !confirm('Autorizar ' + req.agent_name + ' em ' + chat + '?\n\n' + req.label)) return;
               busy = true; button.disabled = true;
               try { const r = await fetch('/api/access-requests/' + encodeURIComponent(req.id) + '/' + action, {method: 'POST'}); if (!r.ok && r.status !== 409) throw Error(); }
-              catch (_) { item.append(el('p', 'error', 'Não foi possível concluir.')); }
+              catch (_) { item.notice('Não foi possível concluir.'); }
               finally { busy = false; button.disabled = false; await load(); }
             });
-            item.append(button);
+            item.actions.append(button);
           }
           list.append(item);
         }
@@ -65,7 +100,7 @@
     const desktop = check(form, 'access-desktop', 'Notificar na área de trabalho (notify-send)');
     const urgency = field(form, 'access-urgency', 'Urgência da notificação', el('select'));
     for (const [value, text] of [['critical', 'Crítica: fica na tela até responder'], ['normal', 'Normal'], ['low', 'Baixa']]) { const o = el('option', '', text); o.value = value; urgency.append(o); }
-    const auto = check(form, 'access-auto', 'Autorização de envio dispensa aprovar cada mensagem');
+    const auto = check(form, 'access-auto', 'Envio direto como padrão para pedidos sem preferência de envio');
     const num = (id, text, min, max) => { const i = el('input'); i.type = 'number'; i.min = min; i.max = max; i.required = true; return field(form, id, text, i); };
     const expire = num('access-expire', 'Pedido expira após (minutos)', 1, 1440);
     const cooldown = num('access-cooldown', 'Espera após recusa (minutos)', 0, 1440);

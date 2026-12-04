@@ -320,18 +320,16 @@ function initApprovals() {
     } finally { loading = false; }
   }
   function renderRequest(req) {
-    const item = document.createElement('section'); item.className = 'agent-item';
-    const title = document.createElement('h2'), meta = document.createElement('p'), body = document.createElement('p');
-    title.textContent = req.failure ? 'Envio bloqueado' : states[req.status];
-    meta.className = 'muted'; meta.textContent = (req.agent_name || 'Envio manual') + ' · ' + req.chat_jid + ' · ' + req.created_at;
-    body.className = 'approval-body'; body.textContent = req.body || '(Sem legenda)'; item.append(title, meta, body);
-    if (req.media_name) { const file = document.createElement('a'); file.href = '/api/approvals/' + encodeURIComponent(req.id) + '/attachment'; file.textContent = 'Ver anexo: ' + req.media_name; file.className = 'approval-file'; file.target = '_blank'; file.rel = 'noopener'; item.append(file); }
-    if (req.failure || req.status === 'unknown') { const warn = document.createElement('p'); warn.className = 'error'; warn.textContent = req.failure || 'Verifique no WhatsApp antes de tentar novamente.'; item.append(warn); }
+    const tone = req.failure ? 'bad' : {pending: 'warn', sent: 'ok', sending: 'idle', rejected: 'bad', unknown: 'warn'}[req.status] || 'idle';
+    const fields = [['Para', approvalChat(req.chat_name, req.chat_jid)], ['Mensagem', req.body || '(Sem legenda)', 'approval-body']];
+    if (req.media_name) { const file = document.createElement('a'); file.href = '/api/approvals/' + encodeURIComponent(req.id) + '/attachment'; file.textContent = 'Ver anexo: ' + req.media_name; file.className = 'approval-file'; file.target = '_blank'; file.rel = 'noopener'; fields.push(['Anexo', file]); }
+    const item = approvalCard({agent: req.agent_name || 'Envio manual', kicker: 'Envio de mensagem', status: req.failure ? 'Envio bloqueado' : states[req.status], tone, time: 'Pedido em ' + approvalWhen(req.created_at), rows: fields});
+    if (req.failure || req.status === 'unknown') item.notice(req.failure || 'Verifique no WhatsApp antes de tentar novamente.');
     if (req.status === 'pending') for (const [label, action] of [['Aprovar envio', 'approve'], ['Rejeitar', 'reject']]) {
       const button = document.createElement('button'); button.textContent = label; if (action === 'reject') button.className = 'quiet'; button.classList.add('approval-button');
       button.addEventListener('click', async () => {
         if (busy) return;
-        if (!confirm(action === 'approve' ? 'Enviar esta mensagem para ' + req.chat_jid + '?' : 'Rejeitar esta solicitação?')) return;
+        if (!confirm(action === 'approve' ? 'Enviar esta mensagem para ' + (req.chat_name ? req.chat_name + ' (' + req.chat_jid + ')' : req.chat_jid) + '?' : 'Rejeitar esta solicitação?')) return;
         busy = true; button.disabled = true;
         try {
           const response = await fetch('/api/approvals/' + encodeURIComponent(req.id) + '/' + action, {method: 'POST'});
@@ -339,9 +337,9 @@ function initApprovals() {
           const {status} = await response.json();
           select(status === 'sent' ? 2 : 3, true);
         }
-        catch (_) { const e = document.createElement('p'); e.className = 'error'; e.textContent = 'Não foi possível concluir. Consulte o estado antes de tentar novamente.'; item.append(e); }
+        catch (_) { item.notice('Não foi possível concluir. Consulte o estado antes de tentar novamente.'); }
         finally { busy = false; button.disabled = false; await load(); }
-      }); item.append(button);
+      }); item.actions.append(button);
     }
     return item;
   }

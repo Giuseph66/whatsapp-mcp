@@ -35,7 +35,7 @@ def test_default_deny_grant_and_revoke(tmp_path):
     assert store.authenticate(token) is None
     assert not store.allowed(agent, 'read_messages', chat)
     with sqlite3.connect(path) as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 18
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 19
         assert token not in str(db.execute('SELECT * FROM agents').fetchall())
         assert token not in str(db.execute('SELECT * FROM audit_events').fetchall())
         assert replacement not in str(db.execute('SELECT * FROM audit_events').fetchall())
@@ -49,3 +49,28 @@ def test_invalid_grants_fail_closed(tmp_path):
         with pytest.raises(ValueError):
             store.grant(agent, perm, jid)
         assert not store.allowed(agent, perm, jid)
+
+
+def test_prospecting_migration_preserves_legacy_manual_approval(tmp_path):
+    path = tmp_path / 'manager.db'
+    with sqlite3.connect(path) as db:
+        for migration in sorted(access.MIGRATIONS.glob('*.sql')):
+            if int(migration.name.split('_', 1)[0]) <= 18:
+                db.executescript(migration.read_text(encoding='utf-8'))
+        db.execute('PRAGMA user_version = 18')
+        db.execute("INSERT INTO agents (id, name, token_hash) VALUES ('agent', 'Agente', 'test-hash')")
+        db.execute("INSERT INTO settings (key, value) VALUES ('access.auto_send', '0')")
+        db.execute("INSERT INTO agent_permissions VALUES ('agent', 'send_text', '12025550137@s.whatsapp.net')")
+        db.execute("""INSERT INTO access_requests (id, agent_id, chat_jid, scope, reason, status, decided_via, notified_at)
+            VALUES ('old', 'agent', '12025550137@s.whatsapp.net', 'send', 'Histórico', 'approved', 'admin', '2026-12-04'),
+                   ('pending', 'agent', '12025550137@s.whatsapp.net', 'send', 'Pendente', 'pending', NULL, NULL)""")
+
+    store = access.AccessStore(path)
+    with store.connect() as db:
+        assert db.execute('SELECT id, status, reason, decided_via, notified_at, direct_send FROM access_requests ORDER BY id').fetchall() == [
+            ('old', 'approved', 'Histórico', 'admin', '2026-12-04', 0),
+            ('pending', 'pending', 'Pendente', None, None, 0),
+        ]
+        assert db.execute('PRAGMA foreign_key_check').fetchall() == []
+    assert store.allowed('agent', 'send_text', '12025550137@s.whatsapp.net')
+    assert not store.allowed('agent', 'send_auto', '12025550137@s.whatsapp.net')

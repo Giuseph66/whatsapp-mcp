@@ -719,7 +719,8 @@ async def approvals(request: Request) -> Response:
             FROM send_requests r LEFT JOIN agents a ON a.id = r.agent_id
             LEFT JOIN audit_events f ON r.status = 'rejected' AND f.target = r.id AND f.action = 'send.result'
             ORDER BY r.status = 'pending' DESC, r.created_at DESC LIMIT 100""").fetchall()
-    return JSONResponse({'requests': [{**dict(row), 'failure': sending.FAILURE_MESSAGES.get(row['failure_reason'])} for row in rows]})
+    names = await asyncio.to_thread(access_requests.chat_names, STORE / 'messages.db', {row['chat_jid'] for row in rows})
+    return JSONResponse({'requests': [{**dict(row), 'chat_name': names.get(row['chat_jid'], ''), 'failure': sending.FAILURE_MESSAGES.get(row['failure_reason'])} for row in rows]})
 
 
 async def approval_action(request: Request) -> Response:

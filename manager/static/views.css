@@ -704,3 +704,36 @@ a.chip:hover { border-color: var(--v-accent); }
 }
 
 @media (prefers-reduced-motion: reduce) { .password-wrap .reveal, .meter-track > i, .ov-kpi { transition: none; } }
+
+/* Cartões de aprovação (pedidos de acesso e envios): agente + estado no topo, campos rotulados, ações no rodapé */
+#approvals-view .apv { --apv-tone: var(--v-muted); display: grid; gap: 14px; border-left: 4px solid var(--apv-tone); }
+#approvals-view .apv-warn { --apv-tone: #8a5a00; }
+#approvals-view .apv-ok { --apv-tone: var(--v-ok); }
+#approvals-view .apv-bad { --apv-tone: var(--v-bad); }
+[data-theme=dark] #approvals-view .apv-warn { --apv-tone: #e5b45a; }
+[data-theme=dark] #approvals-view .apv-bad { --apv-tone: #ff8f85; }
+#approvals-view .apv-head { margin: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+#approvals-view .apv-agent { min-width: 0; }
+#approvals-view .apv-agent h3 { margin: 2px 0 0; font-size: 18px; line-height: 1.25; }
+#approvals-view .apv-kicker { display: block; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--v-muted); }
+#approvals-view .apv-status { flex: none; padding: 4px 10px; border: 1px solid var(--apv-tone); border-radius: 999px; font-size: 12px; font-weight: 700; color: var(--apv-tone); white-space: nowrap; }
+#approvals-view .apv-rows { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px 16px; margin: 0; }
+#approvals-view .apv-rows dt { font-size: 13px; font-weight: 700; color: var(--v-muted); padding-top: 1px; }
+#approvals-view .apv-rows dd { margin: 0; min-width: 0; line-height: 1.45; }
+#approvals-view .apv-rows .approval-body { margin: 0; }
+#approvals-view .apv-chat { display: flex; flex-direction: column; gap: 2px; }
+#approvals-view .apv-sub { font-size: 13px; color: var(--v-muted); }
+#approvals-view .apv-quote { font-style: italic; padding-left: 12px; border-left: 3px solid var(--line); }
+#approvals-view .apv-time { margin: 0; font-size: 13px; color: var(--v-muted); }
+#approvals-view .apv-perms summary { cursor: pointer; font-size: 13px; color: var(--v-muted); }
+#approvals-view .apv-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
+#approvals-view .apv-chips code { padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; }
+#approvals-view .apv .error { margin: 0; }
+#approvals-view .apv-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#approvals-view .apv-actions:empty { display: none; }
+#approvals-view .apv-actions .approval-button { margin: 0; }
+@media (max-width: 650px) {
+  #approvals-view .apv-rows { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  #approvals-view .apv-rows dd { margin-bottom: 10px; }
+  #approvals-view .apv-actions .approval-button { flex: 1 1 140px; }
+}

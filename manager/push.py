@@ -140,7 +140,7 @@ def quick_payload(store: Path, access, events, new) -> dict | None:
     kind, ident = pending[0].split(':', 1)
     with access.connect() as db:
         if kind == 'access':
-            row = db.execute('SELECT r.chat_jid, r.scope, a.name FROM access_requests r JOIN agents a ON a.id = r.agent_id WHERE r.id = ? AND r.status = \'pending\'', (ident,)).fetchone()
+            row = db.execute('SELECT r.chat_jid, r.scope, a.name, r.direct_send FROM access_requests r JOIN agents a ON a.id = r.agent_id WHERE r.id = ? AND r.status = \'pending\'', (ident,)).fetchone()
         else:
             row = db.execute('SELECT s.chat_jid, s.body, a.name, s.media_name FROM send_requests s LEFT JOIN agents a ON a.id = s.agent_id WHERE s.id = ? AND s.status = \'pending\'', (ident,)).fetchone()
     if not row:
@@ -148,7 +148,7 @@ def quick_payload(store: Path, access, events, new) -> dict | None:
     chat = access_requests.chat_names(store / 'messages.db', {row[0]}).get(row[0]) or row[0].split('@')[0]
     if kind == 'access':
         title = f'{row[2]} pede acesso'[:80]
-        body = f'{chat}: {access_requests.label(row[1], settings["auto_send"])}'
+        body = f'{chat[:80]}: {access_requests.label(row[1], bool(row[3]))}'
     else:
         text = ' '.join((row[1] or '').split())
         title = f'{row[2] or "Agente"} quer enviar'[:80]

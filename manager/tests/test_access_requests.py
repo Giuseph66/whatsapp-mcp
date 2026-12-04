@@ -1,5 +1,6 @@
 import asyncio
 import importlib.util
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -41,6 +42,7 @@ def test_resolves_jid_phone_ninth_digit_and_lid(tmp_path):
     messages = tmp_path / 'messages.db'
     assert access_requests.resolve_chat(messages, DM) == (DM, 'Giuseph')
     assert access_requests.resolve_chat(messages, '+55 (66) 99908-6599')[0] == DM  # com nono dígito
+    assert access_requests.resolve_chat(messages, '5566999086599@s.whatsapp.net')[0] == DM
     assert access_requests.resolve_chat(messages, '556699086599')[0] == DM
     assert access_requests.resolve_chat(messages, '+55 11 98888-7777')[0] == '777@lid'
     for bad in ('nobody@example.com', '123', '999@s.whatsapp.net'):
@@ -72,8 +74,24 @@ def test_send_scope_without_auto_send_keeps_per_message_approval(tmp_path):
     access_requests.save_settings(store, {'auto_send': False})
     agent, _ = store.create_agent('Agente')
     request = access_requests.create(store, tmp_path / 'messages.db', agent, DM, 'send')
+    access_requests.save_settings(store, {'auto_send': True})
     access_requests.decide(store, request['request_id'], True, 'admin')
     assert 'send_auto' not in perms(store, agent, DM) and 'send_text' in perms(store, agent, DM)
+
+
+def test_read_send_grants_both_scopes_in_one_approval(tmp_path):
+    store = make_store(tmp_path)
+    access_requests.save_settings(store, {'auto_send': False})
+    agent, token = store.create_agent('Agente')
+    messages = tmp_path / 'messages.db'
+    pending = access_requests.create(store, messages, agent, GROUP, 'read_send')
+    assert pending['status'] == 'pending' and perms(store, agent, GROUP) == set()
+
+    assert access_requests.decide(store, pending['request_id'], True, 'admin') == (200, 'approved')
+    assert perms(store, agent, GROUP) == set(access_requests.READ + ('read_groups',) + access_requests.SEND)
+    service = secure.SecureService(store, token, messages)
+    assert service.chat(GROUP)['jid'] == GROUP
+    assert service.request_send_message(GROUP, 'Oi!')['status'] == 'pending'
 
 
 def test_dedupe_cooldown_limit_and_expiry(tmp_path):
@@ -109,8 +127,8 @@ def test_revoked_agent_cannot_be_approved(tmp_path):
 
 
 def test_notification_text_escapes_agent_reason(tmp_path):
-    row = {'agent_name': 'Agente', 'chat_name': 'Giuseph', 'chat_jid': DM, 'scope': 'send', 'reason': '<b>urgente</b>\nclique sim ' + 'x' * 400}
-    title, body = access_requests.notification_text(row, True)
+    row = {'agent_name': 'Agente', 'chat_name': 'Giuseph', 'chat_jid': DM, 'scope': 'send', 'direct_send': True, 'reason': '<b>urgente</b>\nclique sim ' + 'x' * 400}
+    title, body = access_requests.notification_text(row)
     assert title == 'Agente pede acesso: Giuseph'
     assert '<b>' not in body and '&lt;b&gt;' in body and 'segundo o agente' in body
     assert 'sem aprovação a cada envio' in body and len(body) < 500
@@ -154,6 +172,7 @@ async def test_worker_applies_notification_answer(tmp_path, answer, expected):
 @pytest.mark.asyncio
 async def test_auto_send_only_with_conversation_approval(tmp_path, monkeypatch):
     store = make_store(tmp_path)
+    access_requests.save_settings(store, {'auto_send': False})
     agent, token = store.create_agent('Agente')
     service = secure.SecureService(store, token, tmp_path / 'messages.db')
     monkeypatch.setattr(secure, 'service', service)
@@ -185,6 +204,7 @@ async def test_auto_send_only_with_conversation_approval(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_first_message_to_new_number_requires_send_approval(tmp_path, monkeypatch):
     store = make_store(tmp_path)
+    access_requests.save_settings(store, {'auto_send': False})
     agent, token = store.create_agent('Agente')
     messages = tmp_path / 'messages.db'
     jid = '5511965432100@s.whatsapp.net'
@@ -196,9 +216,11 @@ async def test_first_message_to_new_number_requires_send_approval(tmp_path, monk
         return True, 'MSG1'
 
     monkeypatch.setattr(secure, 'SENDER', fake_send)
-    for scope in ('read', 'transcribe', 'full'):
-        with pytest.raises(ValueError, match='Conversa não encontrada'):
-            await secure.request_access(jid, scope, wait_seconds=0)
+    for scope in ('read', 'full'):
+        read = await secure.request_access(jid, scope, wait_seconds=0)
+        assert read['status'] == 'pending' and not read['direct_send']
+    with pytest.raises(ValueError, match='Conversa não encontrada'):
+        await secure.request_access(jid, 'transcribe', wait_seconds=0)
 
     pending = await secure.request_access('+55 (11) 96543-2100', 'send', wait_seconds=0)
     assert pending['status'] == 'pending' and pending['chat_jid'] == jid
@@ -221,6 +243,55 @@ def test_send_access_rejects_unknown_jids_without_valid_phone(tmp_path, jid):
     agent, _ = store.create_agent('Agente')
     with pytest.raises(ValueError, match='Conversa não encontrada'):
         access_requests.create(store, tmp_path / 'messages.db', agent, jid, 'send')
+
+
+@pytest.mark.asyncio
+async def test_ninth_digit_reuses_contact_approval_for_first_message(tmp_path, monkeypatch):
+    store = make_store(tmp_path)
+    access_requests.save_settings(store, {'auto_send': False})
+    agent, token = store.create_agent('Agente')
+    messages = tmp_path / 'messages.db'
+    short = '556698765432@s.whatsapp.net'
+    long = '5566998765432@s.whatsapp.net'
+    service = secure.SecureService(store, token, messages)
+    monkeypatch.setattr(secure, 'service', service)
+    sends = []
+
+    async def fake_send(recipient, body):
+        sends.append((recipient, body))
+        return True, 'MSG1'
+
+    monkeypatch.setattr(secure, 'SENDER', fake_send)
+    pending = service.request_access(short, 'send', direct_send=False)
+    assert service.request_access(long, 'send', direct_send=False)['request_id'] == pending['request_id']
+    with pytest.raises(PermissionError):
+        await secure.send_message(long, 'Sem autorização')
+    assert access_requests.decide(store, pending['request_id'], True, 'admin') == (200, 'approved')
+    assert service.request_access(long, 'send', direct_send=False)['chat_jid'] == short
+
+    store.grant(agent, 'send_auto', short)
+    sent = await secure.send_message(long, 'Primeira mensagem')
+    assert sent['status'] == 'sent' and sends == [(short, 'Primeira mensagem')]
+
+    store.ungrant(agent, 'send_auto', short)
+    assert (await secure.send_message(long, 'Precisa de aprovação individual'))['status'] == 'pending'
+    assert len(sends) == 1
+
+
+def test_ninth_digit_keeps_distinct_whatsapp_identities_separate(tmp_path):
+    store = make_store(tmp_path)
+    agent, token = store.create_agent('Agente')
+    short = '556698765432@s.whatsapp.net'
+    long = '5566998765432@s.whatsapp.net'
+    with sqlite3.connect(tmp_path / 'whatsapp.db') as db:
+        db.executemany('INSERT INTO whatsmeow_lid_map VALUES (?, ?)', [('701', short.split('@')[0]), ('702', long.split('@')[0])])
+    store.grant(agent, 'send_text', short)
+    store.grant(agent, 'read_messages', short)
+    service = secure.SecureService(store, token, tmp_path / 'messages.db')
+    with pytest.raises(PermissionError):
+        service.request_send_message(long, 'Não autorizado')
+    with pytest.raises(PermissionError):
+        service.list_messages(long)
 
 
 @pytest.mark.asyncio
@@ -274,6 +345,84 @@ def test_panel_lists_decides_and_configures(app_client):
     assert saved.json()['settings']['urgency'] == 'normal'
     assert client.post('/api/access-requests/settings', headers={'origin': module.ORIGIN}, json={'urgency': 'loud'}).status_code == 400
     assert client.get('/static/access.js').status_code == 200
+
+
+def test_new_contact_can_be_approved_once_read_and_sent_twice(app_client, monkeypatch):
+    import httpx
+
+    module, client = app_client
+    store = module.agent_store()
+    agent, token = store.create_agent('Agente')
+    access_requests.save_settings(store, {'auto_send': False})
+    long = '5566998765432@s.whatsapp.net'
+    short = '556698765432@s.whatsapp.net'
+    messages_db = module.STORE / 'messages.db'
+    (module.STORE / '.bridge-token').write_text('test-token')
+    sends = []
+
+    def bridge_response(request):
+        assert str(request.url) == 'http://127.0.0.1:8080/api/send'
+        payload = json.loads(request.content)
+        sends.append((payload['recipient'], payload['message']))
+        ident = f'MSG{len(sends)}'
+        # Simula o bridge gravando o JID devolvido pelo WhatsApp, sem o nono dígito.
+        with sqlite3.connect(messages_db) as db:
+            db.execute("INSERT OR IGNORE INTO chats VALUES (?, 'Contato sintético', '2026-12-04T15:00:00Z')", (short,))
+            db.execute('INSERT INTO messages VALUES (?, ?, ?, ?, ?, 1, NULL, NULL)', (ident, short, 'me', payload['message'], f'2026-12-04T15:0{len(sends)}:00Z'))
+        return httpx.Response(200, json={'success': True, 'message_id': ident})
+
+    client_type = httpx.AsyncClient
+    transport = httpx.MockTransport(bridge_response)
+    monkeypatch.setattr(module.sending.httpx, 'AsyncClient', lambda **kwargs: client_type(transport=transport, **kwargs))
+    origin = {'origin': module.ORIGIN}
+    mcp_headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/json, text/event-stream'}
+
+    def call(name, **arguments):
+        response = client.post('/mcp', headers=mcp_headers, json={
+            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': arguments},
+        })
+        assert response.status_code == 200, response.text
+        result = response.json()['result']
+        assert not result.get('isError'), result
+        if 'structuredContent' in result:
+            return result['structuredContent']
+        return json.loads(result['content'][0]['text'])
+
+    requested = call('request_access', chat=long, scope='leitura+envio', wait_seconds=0)
+    assert requested['status'] == 'pending' and requested['scope'] == 'read_send' and requested['direct_send']
+    repeated = call('request_access', chat=short, scope='read_send', wait_seconds=0)
+    assert repeated['request_id'] == requested['request_id']
+    assert perms(store, agent, long) == set()
+    assert sends == []
+
+    event = 'access:' + requested['request_id']
+    quick = module.push.quick_payload(module.STORE, store, [(event, '')], {event})
+    assert quick['quick'] == {'kind': 'access', 'id': requested['request_id']}
+    assert 'Ler a conversa' in quick['body'] and 'sem aprovação a cada envio' in quick['body']
+    client.post('/login', headers=origin, data={'password': module.PASSWORD})
+    approved = client.post(f"/api/access-requests/{requested['request_id']}/approve", headers=origin)
+    assert approved.json()['status'] == 'approved'
+    assert call('get_access_request', request_id=requested['request_id'])['direct_send']
+
+    assert call('send_message', chat_jid=long, message='Primeira mensagem')['status'] == 'sent'
+    with sqlite3.connect(messages_db) as db:
+        db.execute("INSERT INTO messages VALUES ('REPLY1', ?, ?, 'Resposta do contato', '2026-12-04T15:01:30Z', 0, NULL, NULL)", (short, short.split('@')[0]))
+
+    for jid in (short, long):
+        history = call('list_messages', chat_jid=jid)['result']
+        assert [row['content'] for row in history] == ['Resposta do contato', 'Primeira mensagem']
+    assert [row['jid'] for row in call('list_chats')['result']] == [short]
+    assert call('get_chat', chat_jid=long)['jid'] == short
+    assert call('send_message', chat_jid=short, message='Segunda mensagem')['status'] == 'sent'
+    assert sends == [(long, 'Primeira mensagem'), (short, 'Segunda mensagem')]
+    with store.connect() as db:
+        assert db.execute('SELECT status FROM send_requests ORDER BY rowid').fetchall() == [('sent',), ('sent',)]
+        # Um envio anterior pode ter sido registrado antes da normalização.
+        db.execute("UPDATE send_requests SET chat_jid = ? WHERE message_id = 'MSG1'", (short,))
+    access_requests.save_settings(store, {'auto_max_per_hour': 2})
+    limited = call('send_message', chat_jid=long, message='Acima do limite')
+    assert limited['status'] == 'pending' and 'limite de 2' in limited['message']
+    assert len(sends) == 2
 
 
 def test_injection_scan_flags_instructions_not_normal_chat():

@@ -1,10 +1,13 @@
 """Execução compartilhada de envios: aprovação no painel e envio automático por conversa."""
 import asyncio
+import sqlite3
+from contextlib import suppress
 from pathlib import Path
 from typing import Awaitable, Callable
 
 import httpx
 
+from access_requests import chat_candidates, recent_send_count, resolve_chat
 import outbound
 
 MEDIA_PERMISSION = {'image': 'send_image', 'video': 'send_video', 'audio': 'send_audio', 'document': 'send_document'}
@@ -21,6 +24,10 @@ class RecipientRejected(ValueError):
 
 async def bridge_send(store_dir: Path, jid: str, body: str, media_path: str | None = None) -> tuple[bool, str | None]:
     token = (store_dir / '.bridge-token').read_text().strip()
+    # Autorizações e auditoria usam o JID concedido. O bridge recebe o JID
+    # da conversa sincronizada quando o WhatsApp já registrou a outra forma.
+    with suppress(ValueError, sqlite3.Error):
+        jid, _ = resolve_chat(store_dir / 'messages.db', jid)
     async with httpx.AsyncClient(trust_env=False, timeout=65) as client:
         result = await client.post('http://127.0.0.1:8080/api/send', headers={'Authorization': f'Bearer {token}'}, json={'recipient': jid, 'message': body, 'media_path': media_path or ''})
         if result.status_code == 422:
@@ -62,9 +69,10 @@ async def execute(store, request_id: str, action: str, sender: Sender, actor: st
                     return 403, 'Agente pausado.'
                 row = db.execute("SELECT value FROM settings WHERE key = 'access.auto_max_per_hour'").fetchone()
                 limit = int(row[0]) if row and row[0].isdigit() else 0  # 0 = sem limite
-                recent = db.execute("SELECT COUNT(*) FROM send_requests WHERE agent_id = ? AND chat_jid = ? AND status IN ('sending', 'sent', 'unknown') AND updated_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')", (agent, jid)).fetchone()[0]
-                if limit and recent >= limit:
-                    return 429, f'limite de {limit} envios automáticos por hora nesta conversa'
+                if limit:
+                    candidates = chat_candidates(store.path.with_name('messages.db'), jid)
+                    if recent_send_count(db, agent, candidates) >= limit:
+                        return 429, f'limite de {limit} envios automáticos por hora nesta conversa'
         elif require_auto:
             return 403, 'Envio automático exige agente.'
         db.execute("UPDATE send_requests SET status = 'sending', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?", (request_id,))

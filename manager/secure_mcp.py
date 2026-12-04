@@ -63,16 +63,32 @@ class SecureService:
             with self.access.connect() as db:
                 db.execute('INSERT INTO mcp_calls (request_id,agent_id,tool,duration_ms,status) VALUES (?,?,?,?,?)', (str(uuid.uuid4()), agent, 'get_connection_status', int((time.monotonic()-started)*1000), status))
 
+    def _authorized_chat_candidates(self, agent: str | None, permission: str, chat_jid: str) -> list[str]:
+        if not agent:
+            return []
+        try:
+            candidates = access_requests.chat_candidates(self.messages, chat_jid)
+        except ValueError:
+            return []
+        placeholders = ','.join('?' for _ in candidates)
+        with self.access.connect() as db:
+            allowed = db.execute(f"""SELECT 1 FROM agents a JOIN agent_permissions p ON p.agent_id = a.id
+                WHERE a.id = ? AND a.active = 1 AND a.paused = 0
+                AND p.permission = ? AND p.chat_jid IN ({placeholders})""", (agent, permission, *candidates)).fetchone()
+        return candidates if allowed else []
+
     def chat(self, chat_jid: str) -> dict:
         started = time.monotonic()
         agent, status = self.access.authenticate(self.token), 'error'
         try:
-            if not agent or not self.access.allowed(agent, 'read_chats', chat_jid):
+            candidates = self._authorized_chat_candidates(agent, 'read_chats', chat_jid)
+            if not candidates:
                 status = 'denied'
                 raise PermissionError('Conversa não autorizada')
+            placeholders = ','.join('?' for _ in candidates)
             with sqlite3.connect(self.messages.resolve().as_uri() + '?mode=ro', uri=True) as db:
                 db.row_factory = sqlite3.Row
-                row = db.execute('SELECT jid,name,last_message_time FROM chats WHERE jid=?', (chat_jid,)).fetchone()
+                row = db.execute(f'SELECT jid,name,last_message_time FROM chats WHERE jid IN ({placeholders}) ORDER BY last_message_time DESC, jid LIMIT 1', candidates).fetchone()
             if row is None:
                 raise ValueError('Conversa não encontrada')
             status = 'success'
@@ -85,26 +101,28 @@ class SecureService:
         started = time.monotonic()
         agent, status, messages = self.access.authenticate(self.token), 'error', []
         try:
-            if not agent or not self.access.allowed(agent, 'read_messages', chat_jid):
+            candidates = self._authorized_chat_candidates(agent, 'read_messages', chat_jid)
+            if not candidates:
                 status = 'denied'
                 raise PermissionError('Conversa não autorizada')
             if not isinstance(message_id, str) or not MESSAGE_ID.fullmatch(message_id) or type(before) is not int or type(after) is not int or not 0 <= before <= 10 or not 0 <= after <= 10:
                 raise ValueError('Parâmetros inválidos')
             columns = 'id,chat_jid,sender,content,timestamp,is_from_me,media_type,quoted_message_id'
+            chats = "chat_jid IN (" + ','.join('?' for _ in candidates) + ')'
             with sqlite3.connect(self.messages.resolve().as_uri() + '?mode=ro', uri=True) as db:
                 db.row_factory = sqlite3.Row
-                target = db.execute('SELECT '+columns+' FROM messages WHERE chat_jid=? AND id=?', (chat_jid,message_id)).fetchone()
+                target = db.execute(f'SELECT {columns} FROM messages WHERE {chats} AND id=? ORDER BY timestamp DESC, chat_jid LIMIT 1', (*candidates, message_id)).fetchone()
                 if target is None:
                     raise ValueError('Mensagem não encontrada')
                 timestamp = target['timestamp']
-                previous = db.execute('SELECT '+columns+' FROM messages WHERE chat_jid=? AND (julianday(timestamp)<julianday(?) OR (julianday(timestamp)=julianday(?) AND id<?)) ORDER BY julianday(timestamp) DESC,id DESC LIMIT ?', (chat_jid,timestamp,timestamp,message_id,before)).fetchall()
-                following = db.execute('SELECT '+columns+' FROM messages WHERE chat_jid=? AND (julianday(timestamp)>julianday(?) OR (julianday(timestamp)=julianday(?) AND id>?)) ORDER BY julianday(timestamp),id LIMIT ?', (chat_jid,timestamp,timestamp,message_id,after)).fetchall()
+                previous = db.execute(f'SELECT {columns} FROM messages WHERE {chats} AND (julianday(timestamp)<julianday(?) OR (julianday(timestamp)=julianday(?) AND id<?)) ORDER BY julianday(timestamp) DESC,id DESC LIMIT ?', (*candidates, timestamp, timestamp, message_id, before)).fetchall()
+                following = db.execute(f'SELECT {columns} FROM messages WHERE {chats} AND (julianday(timestamp)>julianday(?) OR (julianday(timestamp)=julianday(?) AND id>?)) ORDER BY julianday(timestamp),id LIMIT ?', (*candidates, timestamp, timestamp, message_id, after)).fetchall()
             messages = injection.annotate([dict(row) for row in reversed(previous)] + [dict(target)] + [dict(row) for row in following])
             status = 'success'
-            return {'chat_jid': chat_jid, 'message_id': message_id, 'messages': messages}
+            return {'chat_jid': target['chat_jid'], 'message_id': message_id, 'messages': messages}
         finally:
             with self.access.connect() as db:
-                unique = sum(db.execute('INSERT OR IGNORE INTO mcp_message_access VALUES (?,?,?)', (agent,chat_jid,row['id'])).rowcount for row in messages)
+                unique = sum(db.execute('INSERT OR IGNORE INTO mcp_message_access VALUES (?,?,?)', (agent,row['chat_jid'],row['id'])).rowcount for row in messages)
                 db.execute('INSERT INTO mcp_calls (request_id,agent_id,tool,chat_jid,result_count,new_unique_count,duration_ms,status) VALUES (?,?,?,?,?,?,?,?)', (str(uuid.uuid4()), agent, 'get_message_context', chat_jid if isinstance(chat_jid,str) and len(chat_jid)<=120 else None, len(messages), unique, int((time.monotonic()-started)*1000), status))
 
     def unread(self, chat_jid: str, limit: int = 50, page: int = 0) -> dict:
@@ -259,7 +277,7 @@ class SecureService:
         started = time.monotonic()
         agent, status, count = self.access.authenticate(self.token), 'error', 0
         try:
-            if not agent or not self.access.allowed(agent, 'read_media', chat_jid):
+            if not self._authorized_chat_candidates(agent, 'read_media', chat_jid):
                 status = 'denied'
                 raise PermissionError('Acesso não autorizado')
             try:
@@ -308,7 +326,7 @@ class SecureService:
         audit_jid = chat_jid if isinstance(chat_jid, str) and len(chat_jid) <= 120 else None
         status, count = 'error', 0
         try:
-            if not agent or not self.access.allowed(agent, 'read_media', chat_jid):
+            if not self._authorized_chat_candidates(agent, 'read_media', chat_jid):
                 status = 'denied'
                 raise PermissionError('Acesso não autorizado')
             file, kind, mime, name, size = await MediaService(self.messages.parent).open(chat_jid, message_id)
@@ -368,26 +386,38 @@ class SecureService:
         audit_jid = chat_jid if isinstance(chat_jid, str) and len(chat_jid) <= 120 else None
         status = 'error'
         try:
-            if not agent or not self.access.allowed(agent, 'send_text', chat_jid):
+            if not agent:
                 status = 'denied'
                 raise PermissionError('Acesso não autorizado')
+            try:
+                candidates = access_requests.chat_candidates(self.messages, chat_jid)
+            except ValueError as exc:
+                status = 'denied'
+                raise PermissionError('Acesso não autorizado') from exc
             if not isinstance(message, str) or not message.strip() or len(message) > 4096:
                 raise ValueError('Mensagem inválida')
             request_id = str(uuid.uuid4())
+            placeholders = ','.join('?' for _ in candidates)
             with self.access.connect() as db:
                 db.execute('BEGIN IMMEDIATE')
-                permitted = db.execute("SELECT 1 FROM agents a JOIN agent_permissions p ON p.agent_id = a.id WHERE a.id = ? AND a.active = 1 AND a.token_hash = ? AND p.permission = 'send_text' AND p.chat_jid = ?", (agent, hashlib.sha256(self.token.encode()).hexdigest(), chat_jid)).fetchone()
+                permitted = db.execute(f"""SELECT p.chat_jid FROM agents a JOIN agent_permissions p ON p.agent_id = a.id
+                    WHERE a.id = ? AND a.active = 1 AND a.paused = 0 AND a.token_hash = ?
+                    AND p.permission = 'send_text' AND p.chat_jid IN ({placeholders})
+                    ORDER BY EXISTS (SELECT 1 FROM agent_permissions auto WHERE auto.agent_id = p.agent_id
+                        AND auto.chat_jid = p.chat_jid AND auto.permission = 'send_auto') DESC, p.chat_jid
+                    LIMIT 1""", (agent, hashlib.sha256(self.token.encode()).hexdigest(), *candidates)).fetchone()
                 if not permitted:
                     status = 'denied'
                     raise PermissionError('Acesso não autorizado')
-                db.execute("INSERT INTO send_requests (id, agent_id, chat_jid, body, status) VALUES (?, ?, ?, ?, 'pending')", (request_id, agent, chat_jid, message))
+                audit_jid = permitted[0]
+                db.execute("INSERT INTO send_requests (id, agent_id, chat_jid, body, status) VALUES (?, ?, ?, ?, 'pending')", (request_id, agent, audit_jid, message))
             status = 'success'
             return {'request_id': request_id, 'status': 'pending', 'message': 'Aguardando aprovação do usuário; nenhuma mensagem foi enviada.'}
         finally:
             with self.access.connect() as db:
                 db.execute('INSERT INTO mcp_calls (request_id, agent_id, tool, chat_jid, duration_ms, status) VALUES (?, ?, ?, ?, ?, ?)', (str(uuid.uuid4()), agent, 'send_message', audit_jid, int((time.monotonic() - started) * 1000), status))
 
-    def request_access(self, chat: str, scope: str, reason: str = '') -> dict:
+    def request_access(self, chat: str, scope: str, reason: str = '', *, direct_send: bool | None = True) -> dict:
         started = time.monotonic()
         agent = self.access.authenticate(self.token)
         status, jid = 'error', None
@@ -395,7 +425,7 @@ class SecureService:
             if not agent:
                 status = 'denied'
                 raise PermissionError('Acesso não autorizado')
-            result = access_requests.create(self.access, self.messages, agent, chat, scope, reason)
+            result = access_requests.create(self.access, self.messages, agent, chat, scope, reason, direct_send=direct_send)
             jid, status = result.get('chat_jid'), 'success'
             return result
         finally:
@@ -487,13 +517,18 @@ class SecureService:
             raise PermissionError('Acesso não autorizado')
         return access_requests.status_for(self.access, agent, request_id)
 
-    async def auto_send(self, chat_jid: str, result: dict) -> dict:
+    async def auto_send(self, result: dict) -> dict:
         """Envia na hora quando a conversa tem send_auto (aprovação por conversa); senão segue pendente."""
         agent = self.access.authenticate(self.token)
-        if result.get('status') != 'pending' or not agent or not self.access.allowed(agent, 'send_auto', chat_jid):
+        if result.get('status') != 'pending' or not agent:
             return result
         with self.access.connect() as db:
-            body, media_kind = db.execute('SELECT body, media_kind FROM send_requests WHERE id = ?', (result['request_id'],)).fetchone()
+            row = db.execute("SELECT chat_jid, body, media_kind FROM send_requests WHERE id = ? AND agent_id = ? AND status = 'pending'", (result['request_id'], agent)).fetchone()
+        if row is None:
+            return result
+        chat_jid, body, media_kind = row
+        if not self.access.allowed(agent, 'send_auto', chat_jid):
+            return result
         reason = await asyncio.to_thread(access_requests.auto_block_reason, self.access, self.messages, agent, chat_jid, body, media_kind)
         if reason:
             with self.access.connect() as db:
@@ -520,11 +555,18 @@ class SecureService:
                 raise ValueError('Paginação inválida')
             with self.access.connect() as db:
                 allowed = [row[0] for row in db.execute("SELECT chat_jid FROM agent_permissions WHERE agent_id = ? AND permission = 'read_chats'", (agent,))]
-            if allowed:
-                placeholders = ','.join('?' for _ in allowed)
+            chats = set()
+            for jid in allowed:
+                try:
+                    resolved, _ = access_requests.resolve_chat(self.messages, jid)
+                except ValueError:
+                    continue
+                chats.add(resolved)
+            if chats:
+                placeholders = ','.join('?' for _ in chats)
                 with closing(sqlite3.connect(self.messages.resolve().as_uri() + '?mode=ro', uri=True)) as db:
                     db.row_factory = sqlite3.Row
-                    rows = db.execute('SELECT jid, name, last_message_time FROM chats WHERE jid IN (' + placeholders + ') ORDER BY last_message_time DESC, jid LIMIT ? OFFSET ?', [*allowed, limit, page * limit]).fetchall()
+                    rows = db.execute('SELECT jid, name, last_message_time FROM chats WHERE jid IN (' + placeholders + ') ORDER BY last_message_time DESC, jid LIMIT ? OFFSET ?', [*chats, limit, page * limit]).fetchall()
                     result = [dict(row) for row in rows]
             status = 'success'
         finally:
@@ -540,7 +582,8 @@ class SecureService:
         status = 'error'
         result = []
         try:
-            if not agent or not self.access.allowed(agent, 'read_messages', chat_jid):
+            candidates = self._authorized_chat_candidates(agent, 'read_messages', chat_jid)
+            if not candidates:
                 status = 'denied'
                 raise PermissionError('Acesso não autorizado')
             if type(limit) is not int or not 1 <= limit <= 100 or type(page) is not int or not 0 <= page <= 10000:
@@ -550,8 +593,8 @@ class SecureService:
             for value in (after, before):
                 if value is not None:
                     datetime.fromisoformat(value)
-            where = ['chat_jid = ?']
-            params = [chat_jid]
+            where = ['chat_jid IN (' + ','.join('?' for _ in candidates) + ')']
+            params = candidates.copy()
             if after is not None:
                 where.append('julianday(timestamp) >= julianday(?)')
                 params.append(datetime.fromisoformat(after).isoformat(sep=' '))
@@ -576,7 +619,7 @@ class SecureService:
             with self.access.connect() as db:
                 unique = 0
                 for message in result:
-                    unique += db.execute('INSERT OR IGNORE INTO mcp_message_access VALUES (?, ?, ?)', (agent, chat_jid, message['id'])).rowcount
+                    unique += db.execute('INSERT OR IGNORE INTO mcp_message_access VALUES (?, ?, ?)', (agent, message['chat_jid'], message['id'])).rowcount
                 db.execute('INSERT INTO mcp_calls (request_id, agent_id, tool, chat_jid, result_count, new_unique_count, duration_ms, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', (str(uuid.uuid4()), agent, _tool, audit_jid, len(result), unique, int((time.monotonic() - started) * 1000), status))
         return result
 
@@ -698,7 +741,7 @@ def get_audio_transcription(chat_jid: str, message_id: str) -> dict:
 async def send_file(chat_jid: str, file_path: str, caption: str = '') -> dict:
     """Solicita envio de arquivo localizado no diretório local outbox/agent-input; requer aprovação humana."""
     svc = current_service()
-    return await svc.auto_send(chat_jid, await svc.request_file(chat_jid, file_path, outbound.classify(file_path), caption))
+    return await svc.auto_send(await svc.request_file(chat_jid, file_path, outbound.classify(file_path), caption))
 
 
 @mcp.tool()
@@ -709,28 +752,28 @@ async def send_audio_message(chat_jid: str, file_path: str, caption: str = '', t
     Ele vira a transcrição da mensagem assim que ela sair, e ninguém precisa retranscrever o áudio.
     """
     svc = current_service()
-    return await svc.auto_send(chat_jid, await svc.request_file(chat_jid, file_path, 'audio', caption, transcript))
+    return await svc.auto_send(await svc.request_file(chat_jid, file_path, 'audio', caption, transcript))
 
 
 @mcp.tool()
 async def send_image(chat_jid: str, file_path: str, caption: str = '') -> dict:
     """Solicita envio de imagem local autorizada; requer aprovação humana."""
     svc = current_service()
-    return await svc.auto_send(chat_jid, await svc.request_file(chat_jid, file_path, 'image', caption))
+    return await svc.auto_send(await svc.request_file(chat_jid, file_path, 'image', caption))
 
 
 @mcp.tool()
 async def send_document(chat_jid: str, file_path: str, caption: str = '') -> dict:
     """Solicita envio de documento local autorizado; requer aprovação humana."""
     svc = current_service()
-    return await svc.auto_send(chat_jid, await svc.request_file(chat_jid, file_path, 'document', caption))
+    return await svc.auto_send(await svc.request_file(chat_jid, file_path, 'document', caption))
 
 
 @mcp.tool()
 async def send_video(chat_jid: str, file_path: str, caption: str = '') -> dict:
     """Solicita envio de vídeo local autorizado; requer aprovação humana."""
     svc = current_service()
-    return await svc.auto_send(chat_jid, await svc.request_file(chat_jid, file_path, 'video', caption))
+    return await svc.auto_send(await svc.request_file(chat_jid, file_path, 'video', caption))
 
 
 @mcp.tool()
@@ -741,32 +784,35 @@ async def download_media(chat_jid: str, message_id: str) -> dict:
 
 @mcp.tool()
 async def send_message(chat_jid: str, message: str) -> dict:
-    """Envia texto a um JID autorizado. Para iniciar uma conversa com um número novo,
-    use o chat_jid retornado por request_access com scope='send' após a aprovação.
-    O envio fica pendente no painel quando exige aprovação individual.
+    """Envia texto ao JID ou telefone autorizado. Números móveis brasileiros aceitam a variação do nono dígito.
+    Para iniciar uma conversa, use o chat_jid retornado por request_access com scope='send' ou 'read_send'.
+    A autorização de envio direto vale desde a primeira mensagem. Se for necessária aprovação individual,
+    o pedido fica pendente no painel.
     """
     svc = current_service()
-    return await svc.auto_send(chat_jid, svc.request_send_message(chat_jid, message))
+    return await svc.auto_send(svc.request_send_message(chat_jid, message))
 
 
 @mcp.tool()
-async def request_access(chat: str, scope: str, reason: str = '', wait_seconds: int = 60) -> dict:
+async def request_access(chat: str, scope: str, reason: str = '', wait_seconds: int = 60, direct_send: bool | None = True) -> dict:
     """Pede ao usuário acesso a UMA conversa; ele recebe notificação e responde Sim/Não.
 
     Use quando outra ferramenta responder 'Acesso não autorizado'.
     chat: JID (ex. 5511999999999@s.whatsapp.net, 123@g.us) ou número de telefone com DDI.
     scope: 'read' (mensagens, mídias, contato), 'send' (enviar texto e arquivos),
-           'transcribe' (transcrever áudios) ou 'full' (ler tudo e transcrever).
-    Para iniciar uma conversa individual, use 'send' com o telefone com DDI,
+           'read_send' ou 'leitura+envio' (ler e enviar), 'transcribe' (transcrever) ou 'full' (ler e transcrever).
+    Para iniciar uma conversa individual, use 'send' ou 'read_send' com o telefone com DDI,
     aguarde a aprovação e passe o chat_jid retornado para send_message.
+    direct_send: por padrão, a aprovação de 'send' ou 'read_send' autoriza envio direto dentro das regras do painel.
+                 Use false para solicitar aprovação por mensagem ou null para seguir a configuração padrão do painel.
     reason: explique em uma frase por que precisa; é exibido ao usuário.
     wait_seconds: espera a decisão por até 170 s (0 = não espera; consulte get_access_request).
     Retorna status pending/approved/rejected/expired e o chat_jid a usar nas outras ferramentas.
     """
-    svc = current_service()
-    result = svc.request_access(chat, scope, reason)
     if type(wait_seconds) is not int:
         raise ValueError('wait_seconds inválido')
+    svc = current_service()
+    result = svc.request_access(chat, scope, reason, direct_send=direct_send)
     deadline = time.monotonic() + max(0, min(wait_seconds, 170))
     while result.get('status') == 'pending' and time.monotonic() < deadline:
         await asyncio.sleep(1.5)
