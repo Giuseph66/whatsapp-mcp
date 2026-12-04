@@ -442,6 +442,36 @@
 #settings-view .access-check { display: flex; align-items: center; gap: 10px; margin: 18px 0 0; font-weight: 700; cursor: pointer; }
 #settings-view .access-panel input[type=number] { max-width: 220px; }
 
+#approvals-view .approval-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 20px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface, #fff);
+}
+#approvals-view [role=tab] {
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px;
+  border-radius: 6px;
+  color: var(--ink);
+  background: transparent;
+  line-height: 1.2;
+}
+#approvals-view [role=tab]:hover { background: var(--bg); }
+#approvals-view [role=tab][aria-selected=true] { background: var(--v-tint); color: var(--v-accent); }
+#approvals-view :is(button, a):focus-visible { outline: 3px solid var(--v-focus); outline-offset: 2px; }
+#approvals-view .approval-heading { margin-bottom: 12px; }
+#approvals-view .agent-item { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  #approvals-view .approval-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #approvals-view .approval-button { min-height: 44px; }
+}
+
 /* =====================================================================
    PROJETOS
    ===================================================================== */

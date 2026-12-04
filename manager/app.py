@@ -714,8 +714,12 @@ async def approvals(request: Request) -> Response:
         return JSONResponse({'error': 'Não autenticado'}, status_code=401)
     with agent_store().connect() as db:
         db.row_factory = sqlite3.Row
-        rows = db.execute('SELECT r.id, r.agent_id, a.name AS agent_name, r.chat_jid, r.body, r.status, r.created_at, r.updated_at, r.media_name, r.media_kind FROM send_requests r LEFT JOIN agents a ON a.id = r.agent_id ORDER BY r.created_at DESC LIMIT 100').fetchall()
-    return JSONResponse({'requests': [dict(row) for row in rows]})
+        rows = db.execute("""SELECT r.id, r.agent_id, a.name AS agent_name, r.chat_jid, r.body,
+            r.status, r.created_at, r.updated_at, r.media_name, r.media_kind, f.status AS failure_reason
+            FROM send_requests r LEFT JOIN agents a ON a.id = r.agent_id
+            LEFT JOIN audit_events f ON r.status = 'rejected' AND f.target = r.id AND f.action = 'send.result'
+            ORDER BY r.status = 'pending' DESC, r.created_at DESC LIMIT 100""").fetchall()
+    return JSONResponse({'requests': [{**dict(row), 'failure': sending.FAILURE_MESSAGES.get(row['failure_reason'])} for row in rows]})
 
 
 async def approval_action(request: Request) -> Response:

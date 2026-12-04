@@ -504,6 +504,29 @@ async def test_pending_send_notification_sends_or_rejects(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('response_status', 'result_status'), ((422, 'rejected'), (500, 'unknown')))
+async def test_bridge_recipient_rejection_is_distinct_from_unknown(tmp_path, monkeypatch, response_status, result_status):
+    import httpx
+    import sending
+
+    store = make_store(tmp_path)
+    (tmp_path / '.bridge-token').write_text('test-token')
+    with store.connect() as db:
+        db.execute("INSERT INTO send_requests (id, chat_jid, body, status) VALUES ('send1', ?, 'Oi', 'pending')", (DM,))
+
+    original_client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(response_status, json={'error_code': 'recipient_not_registered'}))
+    monkeypatch.setattr(sending.httpx, 'AsyncClient', lambda **kwargs: original_client(transport=transport, **kwargs))
+
+    async def sender(jid, body):
+        return await sending.bridge_send(tmp_path, jid, body)
+
+    assert await sending.execute(store, 'send1', 'approve', sender) == (200, result_status)
+    message = sending.failure_message(store, 'send1')
+    assert message == (sending.FAILURE_MESSAGES['recipient_not_registered'] if result_status == 'rejected' else None)
+
+
+@pytest.mark.asyncio
 async def test_sent_tts_audio_keeps_its_source_text_as_transcription(tmp_path):
     import sending
     store = make_store(tmp_path)

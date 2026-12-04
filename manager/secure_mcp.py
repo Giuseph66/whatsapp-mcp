@@ -504,6 +504,8 @@ class SecureService:
         if code != 200:
             return {**result, 'message': f'Aguardando aprovação humana: {final}. Nada foi enviado.'}
         message = {'sent': 'Enviado (conversa com envio autorizado).', 'unknown': 'Resultado incerto: confira no WhatsApp antes de repetir.'}.get(final, final)
+        if final == 'rejected':
+            message = sending.failure_message(self.access, result['request_id']) or message
         return {'request_id': result['request_id'], 'status': final, 'message': message}
 
     def list_chats(self, limit: int = 50, page: int = 0) -> list[dict]:

@@ -5,19 +5,21 @@
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
 
   function initRequests(view) {
-    const panel = el('section', 'settings-panel access-panel');
-    const list = el('div', 'agent-list');
-    panel.append(el('h2', '', 'Pedidos de acesso por conversa'), el('p', 'muted', 'Agentes pedem acesso a uma conversa inteira (ler, enviar, transcrever ou contexto completo). Ao autorizar, a permissão vale até ser revogada em Agentes.'), list);
-    const anchor = document.getElementById('approval-list');
-    view.insertBefore(panel, anchor);
-    anchor.before(el('h2', 'access-heading', 'Envios aguardando aprovação'));
-    let busy = false;
+    const list = view.querySelector('#approval-panel-acesso .agent-list');
+    if (!list) return;
+    let busy = false, loading = false, snapshot;
     async function load() {
-      if (busy) return;
+      if (busy || loading) return;
+      loading = true;
       try {
         const response = await fetch('/api/access-requests'); if (response.status === 401) { location.reload(); return; } if (!response.ok) throw Error();
-        const data = await response.json(); list.replaceChildren();
+        const data = await response.json();
         const rows = data.requests.filter((r) => r.status === 'pending').concat(data.requests.filter((r) => r.status !== 'pending').slice(0, 10));
+        const nextSnapshot = JSON.stringify(rows);
+        if (nextSnapshot === snapshot) return;
+        snapshot = nextSnapshot; list.replaceChildren();
+        const pendingCount = rows.filter((r) => r.status === 'pending').length;
+        view.querySelector('#approval-tab-acesso').textContent = pendingCount ? `Pedidos de acesso (${pendingCount})` : 'Pedidos de acesso';
         if (!rows.length) list.append(el('p', 'empty', 'Nenhum pedido de acesso.'));
         for (const req of rows) {
           const item = el('section', 'agent-item');
@@ -29,17 +31,19 @@
           if (req.status === 'pending') for (const [label, action] of [['Autorizar conversa', 'approve'], ['Recusar', 'reject']]) {
             const button = el('button', action === 'reject' ? 'quiet approval-button' : 'approval-button', label);
             button.addEventListener('click', async () => {
+              if (busy) return;
               if (action === 'approve' && !confirm('Autorizar ' + req.agent_name + ' em ' + chat + '?\n\n' + req.label)) return;
               busy = true; button.disabled = true;
               try { const r = await fetch('/api/access-requests/' + encodeURIComponent(req.id) + '/' + action, {method: 'POST'}); if (!r.ok && r.status !== 409) throw Error(); }
               catch (_) { item.append(el('p', 'error', 'Não foi possível concluir.')); }
-              busy = false; await load();
+              finally { busy = false; button.disabled = false; await load(); }
             });
             item.append(button);
           }
           list.append(item);
         }
-      } catch (_) { list.replaceChildren(el('p', 'error', 'Não foi possível carregar os pedidos.')); }
+      } catch (_) { snapshot = undefined; list.replaceChildren(el('p', 'error', 'Não foi possível carregar os pedidos.')); }
+      finally { loading = false; }
     }
     load();
     setInterval(() => { if (!document.hidden) load(); }, 5000);

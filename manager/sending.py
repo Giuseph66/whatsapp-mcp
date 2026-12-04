@@ -8,13 +8,26 @@ import httpx
 import outbound
 
 MEDIA_PERMISSION = {'image': 'send_image', 'video': 'send_video', 'audio': 'send_audio', 'document': 'send_document'}
+FAILURE_MESSAGES = {
+    'recipient_not_registered': 'O WhatsApp informou que esse número não está cadastrado. Confira o DDI e o número.',
+    'recipient_lookup_failed': 'Não foi possível confirmar o destinatário no WhatsApp. Confira o DDI e o número.',
+}
 Sender = Callable[..., Awaitable]
+
+
+class RecipientRejected(ValueError):
+    """A ponte recusou o destinatário antes de tentar entregar a mensagem."""
 
 
 async def bridge_send(store_dir: Path, jid: str, body: str, media_path: str | None = None) -> tuple[bool, str | None]:
     token = (store_dir / '.bridge-token').read_text().strip()
     async with httpx.AsyncClient(trust_env=False, timeout=65) as client:
         result = await client.post('http://127.0.0.1:8080/api/send', headers={'Authorization': f'Bearer {token}'}, json={'recipient': jid, 'message': body, 'media_path': media_path or ''})
+        if result.status_code == 422:
+            error = result.json()
+            reason = error.get('error_code') if isinstance(error, dict) else None
+            if isinstance(reason, str) and reason in FAILURE_MESSAGES:
+                raise RecipientRejected(reason)
         result.raise_for_status()
         data = result.json()
         message_id = data.get('message_id')
@@ -56,7 +69,7 @@ async def execute(store, request_id: str, action: str, sender: Sender, actor: st
             return 403, 'Envio automático exige agente.'
         db.execute("UPDATE send_requests SET status = 'sending', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?", (request_id,))
         db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES (?, 'send.approve', ?, ?, 'success')", (actor, request_id, jid))
-    message_id = None
+    message_id = failure_reason = None
     try:
         if media_path:
             checked_path = await asyncio.to_thread(outbound.verify_snapshot, media_path, media_sha)
@@ -65,14 +78,22 @@ async def execute(store, request_id: str, action: str, sender: Sender, actor: st
             result = await sender(jid, body)
         success, message_id = result if isinstance(result, tuple) else (result, None)
         final = 'sent' if success else 'unknown'
+    except RecipientRejected as exc:
+        final, failure_reason = 'rejected', str(exc)
     except (OSError, httpx.HTTPError, ValueError):
         final = 'unknown'
     with store.connect() as db:
         db.execute("UPDATE send_requests SET status = ?, message_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND status = 'sending'", (final, message_id, request_id))
-        db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('system', 'send.result', ?, ?, ?)", (request_id, jid, final))
+        db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('system', 'send.result', ?, ?, ?)", (request_id, jid, failure_reason or final))
         if final == 'sent' and message_id and media_kind == 'audio':
             # áudio gerado a partir de texto: o próprio texto é a transcrição; ninguém precisa retranscrever
             transcript = db.execute('SELECT transcript FROM send_requests WHERE id = ?', (request_id,)).fetchone()[0]
             if transcript:
                 db.execute("INSERT INTO transcriptions (chat_jid, message_id, status, text, model) VALUES (?, ?, 'done', ?, 'texto-de-origem') ON CONFLICT(chat_jid, message_id) DO UPDATE SET status = 'done', text = excluded.text, model = excluded.model, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", (jid, message_id, transcript))
     return 200, final
+
+
+def failure_message(store, request_id: str) -> str | None:
+    with store.connect() as db:
+        row = db.execute("SELECT status FROM audit_events WHERE target = ? AND action = 'send.result' ORDER BY id DESC LIMIT 1", (request_id,)).fetchone()
+    return FAILURE_MESSAGES.get(row[0]) if row else None

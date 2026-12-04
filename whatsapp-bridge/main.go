@@ -1248,6 +1248,7 @@ type SendMessageResponse struct {
 	Success   bool   `json:"success"`
 	Message   string `json:"message"`
 	MessageID string `json:"message_id,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
 }
 
 // SendMessageRequest represents the request body for the send message API
@@ -1537,7 +1538,7 @@ func resolveMentionJIDs(client *whatsmeow.Client, mentions []string) []string {
 }
 
 // Function to send a WhatsApp message
-func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, recipient string, message string, mediaPath string, quotedMsgID string, quotedSenderJID string, quotedContent string, mentions []string, sentMessageID *string) (bool, string) {
+func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, recipient string, message string, mediaPath string, quotedMsgID string, quotedSenderJID string, quotedContent string, mentions []string, result *SendMessageResponse) (bool, string) {
 	if !client.IsConnected() {
 		return false, "Not connected to WhatsApp"
 	}
@@ -1568,6 +1569,42 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 	recipientJID, err := resolveRecipientJID(client, recipient)
 	if err != nil {
 		return false, err.Error()
+	}
+
+	// Use the PN row for disappearing-message settings, even when sending to a LID.
+	settingsJID := resolveUserJID(client, settingsLookupJID, types.EmptyJID)
+	settings, settingsErr := messageStore.GetChatEphemeralSettings(settingsJID.String())
+	if settingsErr == sql.ErrNoRows && recipientJID.Server == types.DefaultUserServer {
+		// An unsynced number without a LID needs WhatsApp's contact lookup to get
+		// its canonical recipient before SendMessage tries to address the DM.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		matches, lookupErr := client.IsOnWhatsApp(ctx, []string{"+" + strings.TrimPrefix(recipientJID.User, "+")})
+		cancel()
+		if lookupErr != nil || len(matches) != 1 {
+			result.ErrorCode = "recipient_lookup_failed"
+			return false, "Could not verify the recipient on WhatsApp"
+		}
+		match := matches[0]
+		if !match.IsIn {
+			result.ErrorCode = "recipient_not_registered"
+			return false, "Recipient is not registered on WhatsApp"
+		}
+		recipientJID = match.JID.ToNonAD()
+		if recipientJID.User == "" || (recipientJID.Server != types.DefaultUserServer && recipientJID.Server != types.HiddenUserServer) {
+			result.ErrorCode = "recipient_lookup_failed"
+			return false, "Could not verify the recipient on WhatsApp"
+		}
+		if match.PhoneNumber.Server == types.DefaultUserServer {
+			storageJID = match.PhoneNumber.ToNonAD()
+		} else if recipientJID.Server == types.DefaultUserServer {
+			storageJID = recipientJID
+		}
+		if storageJID != settingsJID {
+			settings, settingsErr = messageStore.GetChatEphemeralSettings(storageJID.String())
+		}
+	}
+	if settingsErr != nil && settingsErr != sql.ErrNoRows {
+		return false, fmt.Sprintf("Error loading chat settings: %v", settingsErr)
 	}
 
 	msg := &waProto.Message{}
@@ -1717,15 +1754,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		}
 	}
 
-	// Normalize @lid recipients to phone JID before the lookup. Chats are
-	// persisted under @s.whatsapp.net (handleMessage normalizes via
-	// resolveLIDChat); without this step, an API caller passing an @lid
-	// recipient would silently miss the disappearing-message settings row.
-	settings, err := messageStore.GetChatEphemeralSettings(resolveUserJID(client, settingsLookupJID, types.EmptyJID).String())
-	if err != nil && err != sql.ErrNoRows {
-		return false, fmt.Sprintf("Error loading chat settings: %v", err)
-	}
-	if err == nil {
+	if settingsErr == nil {
 		applyChatEphemeralSettings(msg, settings)
 	}
 
@@ -1769,9 +1798,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		}
 	}
 
-	if sentMessageID != nil {
-		*sentMessageID = string(resp.ID)
-	}
+	result.MessageID = string(resp.ID)
 	return true, fmt.Sprintf("Message sent to %s", recipient)
 }
 
@@ -2593,23 +2620,21 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 			req.Recipient, len(req.Message), resolvedMediaPath != "")
 
 		// Send the message
-		var messageID string
-		success, message := sendWhatsAppMessage(client, messageStore, req.Recipient, req.Message, resolvedMediaPath, req.QuotedMessageID, req.QuotedSenderJID, req.QuotedContent, req.Mentions, &messageID)
-		fmt.Printf("← /api/send success=%v status=%q\n", success, message)
+		var result SendMessageResponse
+		result.Success, result.Message = sendWhatsAppMessage(client, messageStore, req.Recipient, req.Message, resolvedMediaPath, req.QuotedMessageID, req.QuotedSenderJID, req.QuotedContent, req.Mentions, &result)
+		fmt.Printf("← /api/send success=%v status=%q\n", result.Success, result.Message)
 		// Set response headers
 		w.Header().Set("Content-Type", "application/json")
 
 		// Set appropriate status code
-		if !success {
+		if result.ErrorCode != "" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		} else if !result.Success {
 			w.WriteHeader(http.StatusInternalServerError)
 		}
 
 		// Send response
-		_ = json.NewEncoder(w).Encode(SendMessageResponse{
-			Success:   success,
-			Message:   message,
-			MessageID: messageID,
-		})
+		_ = json.NewEncoder(w).Encode(result)
 	}))
 
 	// Handler for explicitly sending read receipts for selected messages.
