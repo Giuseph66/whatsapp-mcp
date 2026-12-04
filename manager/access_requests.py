@@ -120,8 +120,8 @@ def _phone_candidates(digits: str) -> list[str]:
     return candidates
 
 
-def resolve_chat(messages_db: Path, chat: str) -> tuple[str, str]:
-    """Aceita JID ou número de telefone e devolve (jid, nome) da conversa como armazenada."""
+def resolve_chat(messages_db: Path, chat: str, *, allow_new_phone: bool = False) -> tuple[str, str]:
+    """Resolve uma conversa local ou, quando permitido, um novo destinatário por telefone."""
     if not isinstance(chat, str) or len(chat) > 120:
         raise ValueError('Conversa inválida')
     chat = chat.strip()
@@ -142,9 +142,11 @@ def resolve_chat(messages_db: Path, chat: str) -> tuple[str, str]:
     with closing(sqlite3.connect(messages_db.resolve().as_uri() + '?mode=ro', uri=True)) as db:
         placeholders = ','.join('?' for _ in candidates)
         row = db.execute('SELECT jid, name FROM chats WHERE jid IN (' + placeholders + ') ORDER BY last_message_time DESC LIMIT 1', candidates).fetchone()
-    if not row:
-        raise ValueError('Conversa não encontrada')
-    return row[0], row[1] or ''
+    if row:
+        return row[0], row[1] or ''
+    if allow_new_phone and re.fullmatch(r'[1-9][0-9]{7,14}@s\.whatsapp\.net', candidates[0]):
+        return candidates[0], ''
+    raise ValueError('Conversa não encontrada')
 
 
 def expire(store, minutes: int) -> int:
@@ -158,7 +160,7 @@ def create(store, messages_db: Path, agent_id: str, chat: str, scope: str, reaso
     if not isinstance(reason, str) or len(reason) > 500:
         raise ValueError('Motivo inválido (máximo 500 caracteres)')
     settings = get_settings(store)
-    jid, _ = resolve_chat(messages_db, chat)
+    jid, _ = resolve_chat(messages_db, chat, allow_new_phone=scope == 'send')
     wanted = permissions_for(scope, jid, settings['auto_send'])
     expire(store, settings['expire_minutes'])
     with store.connect() as db:

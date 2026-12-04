@@ -739,7 +739,10 @@ async def download_media(chat_jid: str, message_id: str) -> dict:
 
 @mcp.tool()
 async def send_message(chat_jid: str, message: str) -> dict:
-    """Envia texto a conversa autorizada. Se o usuário autorizou envios nessa conversa (request_access scope=send), sai na hora; senão fica pendente de aprovação no painel."""
+    """Envia texto a um JID autorizado. Para iniciar uma conversa com um número novo,
+    use o chat_jid retornado por request_access com scope='send' após a aprovação.
+    O envio fica pendente no painel quando exige aprovação individual.
+    """
     svc = current_service()
     return await svc.auto_send(chat_jid, svc.request_send_message(chat_jid, message))
 
@@ -752,6 +755,8 @@ async def request_access(chat: str, scope: str, reason: str = '', wait_seconds: 
     chat: JID (ex. 5511999999999@s.whatsapp.net, 123@g.us) ou número de telefone com DDI.
     scope: 'read' (mensagens, mídias, contato), 'send' (enviar texto e arquivos),
            'transcribe' (transcrever áudios) ou 'full' (ler tudo e transcrever).
+    Para iniciar uma conversa individual, use 'send' com o telefone com DDI,
+    aguarde a aprovação e passe o chat_jid retornado para send_message.
     reason: explique em uma frase por que precisa; é exibido ao usuário.
     wait_seconds: espera a decisão por até 170 s (0 = não espera; consulte get_access_request).
     Retorna status pending/approved/rejected/expired e o chat_jid a usar nas outras ferramentas.

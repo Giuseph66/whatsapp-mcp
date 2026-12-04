@@ -183,6 +183,47 @@ async def test_auto_send_only_with_conversation_approval(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_first_message_to_new_number_requires_send_approval(tmp_path, monkeypatch):
+    store = make_store(tmp_path)
+    agent, token = store.create_agent('Agente')
+    messages = tmp_path / 'messages.db'
+    jid = '5511965432100@s.whatsapp.net'
+    monkeypatch.setattr(secure, 'service', secure.SecureService(store, token, messages))
+    sends = []
+
+    async def fake_send(recipient, body):
+        sends.append((recipient, body))
+        return True, 'MSG1'
+
+    monkeypatch.setattr(secure, 'SENDER', fake_send)
+    for scope in ('read', 'transcribe', 'full'):
+        with pytest.raises(ValueError, match='Conversa não encontrada'):
+            await secure.request_access(jid, scope, wait_seconds=0)
+
+    pending = await secure.request_access('+55 (11) 96543-2100', 'send', wait_seconds=0)
+    assert pending['status'] == 'pending' and pending['chat_jid'] == jid
+    duplicate = await secure.request_access(jid, 'send', wait_seconds=0)
+    assert duplicate['request_id'] == pending['request_id']
+    with pytest.raises(PermissionError):
+        await secure.send_message(jid, 'Oi!')
+    assert sends == []
+    with sqlite3.connect(messages) as db:
+        assert db.execute('SELECT 1 FROM chats WHERE jid = ?', (jid,)).fetchone() is None
+
+    assert access_requests.decide(store, pending['request_id'], True, 'admin') == (200, 'approved')
+    sent = await secure.send_message(pending['chat_jid'], 'Oi!')
+    assert sent['status'] == 'sent' and sends == [(jid, 'Oi!')]
+
+
+@pytest.mark.parametrize('jid', ('123@g.us', '999@lid', '999@s.whatsapp.net', '012345678@s.whatsapp.net'))
+def test_send_access_rejects_unknown_jids_without_valid_phone(tmp_path, jid):
+    store = make_store(tmp_path)
+    agent, _ = store.create_agent('Agente')
+    with pytest.raises(ValueError, match='Conversa não encontrada'):
+        access_requests.create(store, tmp_path / 'messages.db', agent, jid, 'send')
+
+
+@pytest.mark.asyncio
 async def test_request_access_waits_for_decision(tmp_path, monkeypatch):
     store = make_store(tmp_path)
     agent, token = store.create_agent('Agente')
