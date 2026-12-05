@@ -2,46 +2,40 @@
 async function refresh() {
   if (window.refreshOverview) return window.refreshOverview();
 }
-if (['/contacts', '/groups', '/projects'].includes(location.pathname)) {
-  document.getElementById('overview').hidden = true;
-  const page = location.pathname.slice(1);
-  document.getElementById(page + '-view').hidden = false;
+
+async function finishPageLoading(initialLoad) {
+  try {
+    await initialLoad;
+  } finally {
+    const skeleton = document.getElementById('page-skeleton');
+    skeleton.hidden = true;
+    skeleton.parentElement.setAttribute('aria-busy', 'false');
+  }
+}
+
+if (location.pathname !== '/schedules') {
+  const routes = new Map([
+    ['/contacts', () => window.initCatalog('contacts')],
+    ['/groups', () => window.initCatalog('groups')],
+    ['/projects', () => window.initCatalog('projects')],
+    ['/transcriptions', initTranscriptions],
+    ['/settings', initSettings],
+    ['/approvals', initApprovals],
+    ['/activity', initActivity],
+    ['/agents', initAgents],
+    ['/chats', initChats],
+  ]);
+  const init = routes.get(location.pathname);
+  const page = init ? location.pathname.slice(1) : 'overview';
+  document.getElementById(init ? page + '-view' : page).hidden = false;
   document.getElementById('nav-' + page).setAttribute('aria-current', 'page');
-  window.initCatalog(page);
-} else if (location.pathname === '/transcriptions') {
-  document.getElementById('overview').hidden = true;
-  document.getElementById('transcriptions-view').hidden = false;
-  document.getElementById('nav-transcriptions').setAttribute('aria-current', 'page');
-  initTranscriptions();
-} else if (location.pathname === '/settings') {
-  document.getElementById('overview').hidden = true;
-  document.getElementById('settings-view').hidden = false;
-  document.getElementById('nav-settings').setAttribute('aria-current', 'page');
-  initSettings();
-} else if (location.pathname === '/approvals') {
-  document.getElementById('overview').hidden = true;
-  document.getElementById('approvals-view').hidden = false;
-  document.getElementById('nav-approvals').setAttribute('aria-current', 'page');
-  initApprovals();
-} else if (location.pathname === '/activity') {
-  document.getElementById('overview').hidden = true;
-  document.getElementById('activity-view').hidden = false;
-  document.getElementById('nav-activity').setAttribute('aria-current', 'page');
-  initActivity();
-} else if (location.pathname === '/agents') {
-  document.getElementById('overview').hidden = true;
-  document.getElementById('agents-view').hidden = false;
-  document.getElementById('nav-agents').setAttribute('aria-current', 'page');
-  initAgents();
-} else if (location.pathname === '/chats') {
-  document.getElementById('overview').hidden = true;
-  document.getElementById('chats-view').hidden = false;
-  document.getElementById('nav-chats').setAttribute('aria-current', 'page');
-  initChats();
-} else {
-  document.getElementById('nav-overview').setAttribute('aria-current', 'page');
-  document.getElementById('chart-period').addEventListener('change', refresh);
-  refresh(); setInterval(refresh, 15000);
+  if (init) {
+    finishPageLoading(init());
+  } else {
+    document.getElementById('chart-period').addEventListener('change', refresh);
+    finishPageLoading(refresh());
+    setInterval(refresh, 15000);
+  }
 }
 
 document.getElementById('reconnect').addEventListener('click', async () => {
@@ -148,16 +142,17 @@ function initChats() {
     } catch (_) { feedback.textContent = 'Resultado incerto. Verifique no WhatsApp antes de tentar novamente.'; }
     finally { button.disabled = false; }
   });
+  let initialMessages;
   try {
     const saved = JSON.parse(localStorage.getItem('selectedChat') || 'null');
     if (saved && typeof saved.jid === 'string' && saved.jid.length <= 120 && (!saved.name || typeof saved.name === 'string')) {
       currentChat = saved; messageSearch.disabled = false;
       document.getElementById('chat-title').textContent = saved.name || saved.jid;
       document.getElementById('message-input').disabled = false; document.getElementById('message-send').disabled = false; attachment.disabled = false; document.getElementById('export-chat').disabled = false; for (const id of ['message-after','message-before','message-type']) document.getElementById(id).disabled = false;
-      loadMessages();
+      initialMessages = loadMessages();
     }
   } catch (_) {}
-  loadChats();
+  return Promise.all([loadChats(), initialMessages]);
 }
 
 function initAgents() {
@@ -227,7 +222,7 @@ function initAgents() {
     event.preventDefault(); error.hidden = true;
     try { const data = await request('/api/agents', {name: document.getElementById('agent-name').value}); document.getElementById('agent-name').value = ''; showToken(data.token); await load(); } catch (e) { showError(e.message); }
   });
-  load();
+  return load();
 }
 
 function initActivity() {
@@ -247,7 +242,8 @@ function initActivity() {
       render(admin, data.admin, r => [r.action + ' · ' + r.status, [r.occurred_at, r.target || '', r.permission || '', r.chat_jid || ''].filter(Boolean).join('  ·  ')]);
     } catch (_) { calls.textContent = 'Não foi possível carregar as atividades.'; }
   }
-  document.getElementById('audit-search').addEventListener('click', load); load();
+  document.getElementById('audit-search').addEventListener('click', load);
+  return load();
 }
 
 function initApprovals() {
@@ -343,8 +339,9 @@ function initApprovals() {
     }
     return item;
   }
-  load();
+  const initialLoad = load();
   setInterval(() => { if (!document.hidden) load(); }, 5000);
+  return initialLoad;
 }
 
 function initSettings() {
@@ -356,7 +353,6 @@ function initSettings() {
     catch (_) { modelFeedback.textContent = 'Não foi possível carregar os modelos.'; }
   }
   document.getElementById('model-form').addEventListener('submit', async event => { event.preventDefault(); try { const response = await fetch('/api/models', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({model:model.value})}); modelFeedback.textContent = response.ok ? 'Modelo atualizado.' : 'Não foi possível alterar o modelo.'; } catch (_) { modelFeedback.textContent = 'Não foi possível alterar o modelo.'; } });
-  loadModels();
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const current = document.getElementById('current-password').value, password = document.getElementById('new-password').value;
@@ -368,6 +364,7 @@ function initSettings() {
       form.reset(); feedback.textContent = 'Senha alterada. Outras sessões foram encerradas.';
     } catch (_) { feedback.textContent = 'Não foi possível alterar a senha.'; }
   });
+  return loadModels();
 }
 
 function initTranscriptions() {
@@ -387,5 +384,6 @@ function initTranscriptions() {
       }
     } catch (_) { list.textContent = 'Não foi possível carregar as transcrições.'; }
   }
-  document.getElementById('transcript-filter').addEventListener('click', load); load();
+  document.getElementById('transcript-filter').addEventListener('click', load);
+  return load();
 }

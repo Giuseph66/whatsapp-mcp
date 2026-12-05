@@ -38,7 +38,8 @@ window.initCatalog = function (page) {
     }
     document.getElementById(page+'-filter').addEventListener('click',()=>{number=0;load();});
     document.getElementById(page+'-prev').addEventListener('click',()=>{if(number>0){number--;load();}});
-    document.getElementById(page+'-next').addEventListener('click',()=>{number++;load();});load();return;
+    document.getElementById(page+'-next').addEventListener('click',()=>{number++;load();});
+    return load();
   }
   const list=document.getElementById('projects-list'), feedback=document.getElementById('project-feedback');
   const choices = {agents: null, chats: null};
@@ -114,5 +115,6 @@ window.initCatalog = function (page) {
       for (const project of data.projects) list.append(projectCard(project));
     } catch (_) { list.textContent = 'Não foi possível carregar os projetos.'; }
   }
-  document.getElementById('project-form').addEventListener('submit',async e=>{e.preventDefault();try{await request('/api/projects',{name:document.getElementById('project-name').value,github_repo:document.getElementById('project-repo').value,notes:document.getElementById('project-notes').value});e.target.reset();feedback.textContent='Projeto criado.';loadProjects();}catch(_){feedback.textContent='Confira nome e repositório (dono/nome).';}});loadProjects();
+  document.getElementById('project-form').addEventListener('submit',async e=>{e.preventDefault();try{await request('/api/projects',{name:document.getElementById('project-name').value,github_repo:document.getElementById('project-repo').value,notes:document.getElementById('project-notes').value});e.target.reset();feedback.textContent='Projeto criado.';loadProjects();}catch(_){feedback.textContent='Confira nome e repositório (dono/nome).';}});
+  return loadProjects();
 };

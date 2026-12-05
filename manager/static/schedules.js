@@ -118,8 +118,6 @@
   if (location.pathname !== '/schedules') return;
   // ---------- aba Programados: lista + botão ＋ ----------
   document.title = 'Programados · WhatsApp MCP Manager';
-  const overview = document.getElementById('overview');
-  if (overview) overview.hidden = true;
   for (const a of nav ? nav.querySelectorAll('a[aria-current]') : []) a.removeAttribute('aria-current');
   const navLink = document.getElementById('nav-schedules');
   if (navLink) navLink.setAttribute('aria-current', 'page');
@@ -181,6 +179,6 @@
       }
     } catch (_) { list.replaceChildren(el('p', 'error', 'Não foi possível carregar os envios programados.')); }
   }
-  load();
+  finishPageLoading(load());
   setInterval(() => { if (!document.hidden) load(); }, 15000);
 })();
