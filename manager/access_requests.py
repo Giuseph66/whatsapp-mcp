@@ -42,6 +42,11 @@ DEFAULTS = {
 }
 LIMITS = {'expire_minutes': (1, 1440), 'cooldown_minutes': (0, 1440), 'max_pending': (1, 50), 'auto_max_chars': (1, 4096), 'auto_max_per_hour': (0, 120), 'auto_suspicious_hours': (0, 720)}
 LINK = re.compile(r'(https?://|www\.|\b[a-z0-9-]{2,}\.(com|net|org|br|io|me|ly|co|app|xyz|info|link|site|online|gg|to)\b|wa\.me/)', re.IGNORECASE)
+# Ignore only the exact HTTPS origin. Scan the remaining text for other links.
+DEMO_ORIGIN = re.compile(
+    r'(?<![\w@./-])https://demo\.neurelix\.com\.br(?=$|[\s/?#)\]}>!,;]|\.(?=\s|$))',
+    re.IGNORECASE | re.ASCII,
+)
 PHONE = re.compile(r'^\+?[0-9 ()\-.]{8,25}$')
 NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
 
@@ -356,7 +361,7 @@ def auto_block_reason(store, messages_db: Path, agent_id: str, chat_jid: str, bo
         return 'envio automático desativado em grupos'
     if len(body) > settings['auto_max_chars']:
         return f"texto acima de {settings['auto_max_chars']} caracteres"
-    if settings['auto_block_links'] and LINK.search(body):
+    if settings['auto_block_links'] and LINK.search(DEMO_ORIGIN.sub(' ', body)):
         return 'mensagens com link exigem aprovação'
     chat_jids = chat_candidates(messages_db, chat_jid)
     if settings['auto_max_per_hour']:

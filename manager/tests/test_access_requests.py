@@ -586,6 +586,32 @@ async def test_parallel_auto_sends_respect_hourly_cap_and_pause(tmp_path, monkey
     assert await sending.execute(store, request['request_id'], 'approve', slow_send, actor=agent, require_auto=True) == (403, 'Agente pausado.')
 
 
+@pytest.mark.parametrize(('body', 'expected'), [
+    ('https://demo.neurelix.com.br', 'sent'),
+    ('olha a demo: https://demo.neurelix.com.br/site.', 'sent'),
+    ('https://demo.neurelix.com.br/site https://example.com', 'pending'),
+    ('https://demo.neurelix.com.br.example.com/site', 'pending'),
+    ('https://demo.neurelix.com.br@example.com/site', 'pending'),
+    ('https://example.com/?ref=https://demo.neurelix.com.br/site', 'pending'),
+    ('http://demo.neurelix.com.br/site', 'pending'),
+])
+@pytest.mark.asyncio
+async def test_auto_send_allows_only_https_demo_origin(tmp_path, monkeypatch, body, expected):
+    store = make_store(tmp_path)
+    _, token = _send_scope(store, tmp_path)
+    monkeypatch.setattr(secure, 'service', secure.SecureService(store, token, tmp_path / 'messages.db'))
+    sent = []
+
+    async def fake_send(jid, message):
+        sent.append((jid, message))
+        return True, 'ID'
+
+    monkeypatch.setattr(secure, 'SENDER', fake_send)
+    result = await secure.send_message(DM, body)
+    assert result['status'] == expected
+    assert sent == ([(DM, body)] if expected == 'sent' else [])
+
+
 def test_attachments_follow_the_auto_media_setting(tmp_path):
     store = make_store(tmp_path)
     agent, _ = store.create_agent('Agente')
