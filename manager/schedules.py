@@ -58,7 +58,7 @@ def advance(moment: datetime, recurrence: str, tz_offset: int) -> datetime | Non
 
 def create(store, messages_db: Path, chat_jid: str, body: str, first_run: str, recurrence: str = 'once', tz_offset: int = 0,
            end_after: int | None = None, agent_id: str | None = None) -> dict:
-    if not isinstance(chat_jid, str) or not JID.fullmatch(chat_jid):
+    if not agent_id and (not isinstance(chat_jid, str) or not JID.fullmatch(chat_jid)):
         raise ValueError('Conversa inválida')
     if not isinstance(body, str) or not body.strip() or len(body) > 4096:
         raise ValueError('Mensagem vazia ou longa demais (máximo 4096 caracteres)')
@@ -74,13 +74,17 @@ def create(store, messages_db: Path, chat_jid: str, body: str, first_run: str, r
         raise ValueError('Escolha um horário no futuro')
     if moment > now + timedelta(days=366):
         raise ValueError('Horário muito distante (máximo 1 ano)')
-    with closing(sqlite3.connect(messages_db.resolve().as_uri() + '?mode=ro', uri=True)) as db:
-        if not db.execute('SELECT 1 FROM chats WHERE jid = ?', (chat_jid,)).fetchone():
-            raise ValueError('Conversa não encontrada')
+    if agent_id:
+        chat_jid, _ = access_requests.resolve_chat(messages_db, chat_jid)
+        candidates = access_requests.chat_candidates(messages_db, chat_jid)
+    else:
+        with closing(sqlite3.connect(messages_db.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            if not db.execute('SELECT 1 FROM chats WHERE jid = ?', (chat_jid,)).fetchone():
+                raise ValueError('Conversa não encontrada')
     schedule_id = str(uuid.uuid4())
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        if agent_id and not store_allowed(db, agent_id, chat_jid):
+        if agent_id and not send_grant(db, agent_id, candidates):
             raise PermissionError('Acesso não autorizado: o agente não pode enviar nesta conversa')
         if db.execute("SELECT COUNT(*) FROM scheduled_messages WHERE status IN ('active', 'paused')").fetchone()[0] >= MAX_ACTIVE:
             raise ValueError(f'Limite de {MAX_ACTIVE} envios programados atingido')
@@ -90,8 +94,15 @@ def create(store, messages_db: Path, chat_jid: str, body: str, first_run: str, r
     return get(store, schedule_id)
 
 
-def store_allowed(db, agent_id: str, chat_jid: str) -> bool:
-    return bool(db.execute("SELECT 1 FROM agents a JOIN agent_permissions p ON p.agent_id = a.id WHERE a.id = ? AND a.active = 1 AND a.paused = 0 AND p.permission = 'send_text' AND p.chat_jid = ?", (agent_id, chat_jid)).fetchone())
+def send_grant(db, agent_id: str, candidates: list[str]) -> tuple[str, bool] | None:
+    placeholders = ','.join('?' for _ in candidates)
+    return db.execute(f"""SELECT p.chat_jid, EXISTS (
+        SELECT 1 FROM agent_permissions auto WHERE auto.agent_id = p.agent_id
+        AND auto.chat_jid = p.chat_jid AND auto.permission = 'send_auto')
+        FROM agents a JOIN agent_permissions p ON p.agent_id = a.id
+        WHERE a.id = ? AND a.active = 1 AND a.paused = 0
+        AND p.permission = 'send_text' AND p.chat_jid IN ({placeholders})
+        ORDER BY 2 DESC, p.chat_jid LIMIT 1""", (agent_id, *candidates)).fetchone()
 
 
 def get(store, schedule_id: str) -> dict | None:
@@ -151,12 +162,19 @@ async def deliver(store, messages_db: Path, schedule: dict, sender) -> str:
     """Cria o pedido de envio e executa pelo caminho normal. Devolve o estado para exibir."""
     request_id = str(uuid.uuid4())
     agent, jid, body = schedule['agent_id'], schedule['chat_jid'], schedule['body']
+    candidates = access_requests.chat_candidates(messages_db, jid) if agent else []
     with store.connect() as db:
+        if agent:
+            db.execute('BEGIN IMMEDIATE')
+            grant = send_grant(db, agent, candidates)
+            if not grant:
+                return 'erro: o agente não possui mais permissão de envio'
+            jid, direct = grant
         db.execute("INSERT INTO send_requests (id, agent_id, chat_jid, body, status) VALUES (?, ?, ?, ?, 'pending')", (request_id, agent, jid, body))
     if not agent:
         code, final = await sending.execute(store, request_id, 'approve', sender, actor='schedule')
         return final if code == 200 else 'erro: ' + final
-    if not store.allowed(agent, 'send_auto', jid):
+    if not direct:
         return 'aguardando aprovação'
     reason = await asyncio.to_thread(access_requests.auto_block_reason, store, messages_db, agent, jid, body, None)
     if reason:

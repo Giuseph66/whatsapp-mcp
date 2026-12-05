@@ -119,6 +119,36 @@ async def test_mcp_schedule_tools(tmp_path):
     assert service.list_scheduled_messages() == []
 
 
+@pytest.mark.asyncio
+async def test_mcp_schedule_with_brazilian_alias_and_grant_revocation(tmp_path):
+    import secure_mcp
+
+    store = make_store(tmp_path)
+    messages = tmp_path / 'messages.db'
+    alias = '5566999086599@s.whatsapp.net'
+    with sqlite3.connect(tmp_path / 'whatsapp.db') as db:
+        db.execute('CREATE TABLE whatsmeow_lid_map (pn TEXT, lid TEXT)')
+    agent, token = store.create_agent('Agente')
+    service = secure_mcp.SecureService(store, token, messages)
+    store.grant(agent, 'send_text', alias)
+    store.grant(agent, 'send_auto', alias)
+
+    created = service.schedule_message(alias, 'oi pelo alias', iso(5))
+    by_canonical = service.schedule_message(CHAT, 'oi pelo canônico', iso(5))
+    assert created['chat_jid'] == by_canonical['chat_jid'] == CHAT
+
+    sent = []
+
+    async def sender(jid, body):
+        sent.append((jid, body))
+        return True, 'ID'
+
+    assert await schedules.send_now(store, messages, created['id'], sender) == 'sent'
+    store.ungrant(agent, 'send_text', alias)
+    assert 'não possui mais permissão' in await schedules.send_now(store, messages, by_canonical['id'], sender)
+    assert sent == [(alias, 'oi pelo alias')]
+
+
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     monkeypatch.setenv('MANAGER_PASSWORD', 'sufficiently-long-test-password-123')

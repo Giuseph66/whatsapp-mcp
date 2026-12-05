@@ -280,6 +280,41 @@ async def test_takeover_mcp_tools_only_for_assistant_in_its_chat(tmp_path, monke
         await service.notify_owner(CLIENT, 'de novo')
 
 
+@pytest.mark.asyncio
+async def test_notify_owner_with_read_send_without_takeover(tmp_path, monkeypatch):
+    import secure_mcp
+
+    store = make_store(tmp_path)
+    messages = tmp_path / 'messages.db'
+    alias = '556699990000@s.whatsapp.net'
+    with sqlite3.connect(tmp_path / 'whatsapp.db') as db:
+        db.execute('CREATE TABLE whatsmeow_lid_map (pn TEXT, lid TEXT)')
+    agent, token = store.create_agent('Agente')
+    service = secure_mcp.SecureService(store, token, messages)
+    store.grant(agent, 'read_messages', alias)
+    with pytest.raises(PermissionError):
+        await service.notify_owner(CLIENT, 'oi')
+    for permission in access_requests.permissions_for('read_send', alias, False):
+        store.grant(agent, permission, alias)
+
+    notices = []
+
+    async def sender(store_dir, jid, text):
+        notices.append((jid, text))
+        return True, 'ID'
+
+    assistant.save_settings(store, {'notify_push': False})
+    monkeypatch.setattr(assistant.sending, 'bridge_send', sender)
+    assert 'WhatsApp' in (await service.notify_owner(alias, 'cliente quer desconto'))['message']
+    assert 'menos de 1 minuto' in (await service.notify_owner(CLIENT, 'aviso repetido'))['message']
+    assert notices == [(OWNER, '🤖 Assistente em Cliente Teste:\ncliente quer desconto')]
+    with pytest.raises(PermissionError):
+        await service.end_takeover(CLIENT)
+    store.ungrant(agent, 'send_text', alias)
+    with pytest.raises(PermissionError):
+        await service.notify_owner(CLIENT, 'acesso revogado')
+
+
 def test_runner_commands_disable_builtin_tools(tmp_path):
     spec = importlib.util.spec_from_file_location('assistant_runner', manager / 'runner' / 'assistant_runner.py')
     runner = importlib.util.module_from_spec(spec)

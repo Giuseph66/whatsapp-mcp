@@ -367,13 +367,17 @@ def make_adapter(settings: dict, key: str, system: str, context: str):
 # ---------------------------------------------------------------- turno do agente
 
 async def notify_owner(store, store_dir: Path, takeover: dict, contact: str, message: str, settings: dict, sender=None) -> str:
-    message = ' '.join(str(message).split())[:600]
     with store.connect() as db:
         recent = db.execute("SELECT 1 FROM takeovers WHERE id = ? AND last_notified_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-60 seconds')", (takeover['id'],)).fetchone()
         if recent:
             return 'aviso anterior enviado há menos de 1 minuto; aguarde o dono'
         db.execute(f'UPDATE takeovers SET last_notified_at = {NOW} WHERE id = ?', (takeover['id'],))
         db.execute("INSERT INTO audit_events (actor, action, target, chat_jid, status) VALUES ('assistant', 'assistant.notify', ?, ?, 'success')", (takeover['id'], takeover['chat_jid']))
+    return await deliver_owner_notice(store_dir, contact, message, settings, sender)
+
+
+async def deliver_owner_notice(store_dir: Path, contact: str, message: str, settings: dict, sender=None) -> str:
+    message = ' '.join(str(message).split())[:600]
     delivered = []
     if settings['notify_push']:
         # Push sem conteúdo da conversa: o detalhe vai no WhatsApp do próprio dono.

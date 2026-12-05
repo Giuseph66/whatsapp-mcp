@@ -444,12 +444,59 @@ class SecureService:
         return takeover
 
     async def notify_owner(self, chat_jid: str, message: str) -> dict:
-        takeover = self._takeover(chat_jid, 'notify_owner')
         if not isinstance(message, str) or not message.strip():
             raise ValueError('Mensagem vazia')
-        contact = assistant.contact_name(self.messages, chat_jid)
-        result = await assistant.notify_owner(self.access, self.messages.parent, takeover, contact, message, assistant.get_settings(self.access))
+        agent = self.access.authenticate(self.token)
+        jid, takeover, recent = self._authorize_owner_notice(agent, chat_jid)
+        if recent:
+            return {'status': 'ok', 'message': 'aviso anterior enviado há menos de 1 minuto; aguarde o dono'}
+        contact = assistant.contact_name(self.messages, jid)
+        settings = assistant.get_settings(self.access)
+        if takeover:
+            result = await assistant.notify_owner(self.access, self.messages.parent, takeover, contact, message, settings)
+        else:
+            result = await assistant.deliver_owner_notice(self.messages.parent, contact, message, settings)
         return {'status': 'ok', 'message': result}
+
+    def _authorize_owner_notice(self, agent: str | None, chat_jid: str) -> tuple[str, dict | None, bool]:
+        status, jid = 'denied', None
+        try:
+            if not agent:
+                raise PermissionError('Acesso não autorizado')
+            try:
+                candidates = access_requests.chat_candidates(self.messages, chat_jid)
+            except ValueError as exc:
+                raise PermissionError('Acesso não autorizado') from exc
+            placeholders = ','.join('?' for _ in candidates)
+            with self.access.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.row_factory = sqlite3.Row
+                takeover = db.execute(f"""SELECT t.* FROM takeovers t JOIN agents a ON a.id = t.agent_id
+                    WHERE t.agent_id = ? AND a.active = 1 AND a.paused = 0 AND t.status = 'active'
+                    AND t.chat_jid IN ({placeholders}) LIMIT 1""", (agent, *candidates)).fetchone()
+                if takeover:
+                    jid, status = takeover['chat_jid'], 'success'
+                    return jid, dict(takeover), False
+                allowed = db.execute(f"""SELECT p.chat_jid FROM agents a JOIN agent_permissions p ON p.agent_id = a.id
+                    WHERE a.id = ? AND a.active = 1 AND a.paused = 0
+                    AND p.chat_jid IN ({placeholders}) AND p.permission IN ('read_messages', 'send_text')
+                    GROUP BY p.chat_jid HAVING COUNT(*) = 2 LIMIT 1""", (agent, *candidates)).fetchone()
+                if not allowed:
+                    raise PermissionError('Acesso não autorizado: é necessário acesso de leitura e envio nesta conversa')
+                jid, _ = access_requests.resolve_chat(self.messages, allowed['chat_jid'], allow_new_phone=True)
+                recent = db.execute(f"""SELECT 1 FROM audit_events WHERE actor = ? AND action = 'assistant.notify'
+                    AND chat_jid IN ({placeholders})
+                    AND occurred_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-60 seconds') LIMIT 1""",
+                    (agent, *candidates)).fetchone()
+                status = 'success'
+                if recent:
+                    return jid, None, True
+                db.execute("INSERT INTO audit_events (actor, action, chat_jid, status) VALUES (?, 'assistant.notify', ?, 'success')", (agent, jid))
+                return jid, None, False
+        finally:
+            with self.access.connect() as db:
+                db.execute("INSERT INTO mcp_calls (request_id, agent_id, tool, chat_jid, duration_ms, status) VALUES (?, ?, 'notify_owner', ?, 0, ?)",
+                           (str(uuid.uuid4()), agent, jid, status))
 
     async def end_takeover(self, chat_jid: str, summary: str = '') -> dict:
         takeover = self._takeover(chat_jid, 'end_takeover')
@@ -826,7 +873,9 @@ async def request_access(chat: str, scope: str, reason: str = '', wait_seconds: 
 
 @mcp.tool()
 def schedule_message(chat_jid: str, message: str, send_at: str, recurrence: str = 'once', end_after: int | None = None) -> dict:
-    """Programa uma mensagem de texto para uma conversa em que você pode enviar (send_text).
+    """Programa texto para uma conversa existente com permissão de envio (send_text).
+
+    Aceita JID ou telefone autorizado, inclusive a variação brasileira do nono dígito.
 
     send_at: ISO 8601 com fuso, ex. 2026-11-28T15:30:00-04:00 (a recorrência usa esse fuso).
     recurrence: once (padrão), daily, weekdays (seg a sex), weekly ou monthly.
@@ -849,7 +898,7 @@ def cancel_scheduled_message(schedule_id: str) -> dict:
 
 @mcp.tool()
 async def notify_owner(chat_jid: str, message: str) -> dict:
-    """Avisa o dono (celular e WhatsApp dele) que você precisa de uma decisão nesta conversa. Só para o assistente que assumiu a conversa."""
+    """Avisa o dono da conta pelos canais configurados. Exige leitura e envio na conversa ou que você a tenha assumido."""
     return await current_service().notify_owner(chat_jid, message)
 
 
