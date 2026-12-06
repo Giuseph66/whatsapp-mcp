@@ -47,6 +47,58 @@
 }
 .workspace[aria-busy=true] > div { grid-area: 1 / 1; }
 .workspace[aria-busy=true] > div:not(.page-skeleton) { visibility: hidden; }
+
+#transcriptions-view .audit-filters { display: flex; align-items: center; gap: 10px; margin: 0 0 18px; }
+#transcriptions-view #transcript-search { flex: 1 1 300px; min-width: 0; }
+#transcriptions-view #transcript-status { min-width: 170px; }
+#transcriptions-view #transcript-filter, #transcriptions-view #transcript-refresh {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  width: auto; min-height: 42px; margin: 0; padding: 10px 15px; white-space: nowrap;
+}
+#transcriptions-view #transcript-refresh { color: var(--ink); background: var(--surface); border: 1px solid var(--line); }
+#transcriptions-view #transcript-refresh:hover { border-color: var(--green); color: var(--green); }
+#transcriptions-view #transcript-refresh:disabled { opacity: .6; cursor: wait; }
+#transcriptions-view .transcript-list { display: grid; gap: 10px; background: transparent; border: 0; overflow: visible; }
+.transcript-card {
+  display: grid; gap: 12px; min-width: 0; padding: 16px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+}
+.transcript-card-head, .transcript-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.transcript-card-head { justify-content: space-between; }
+.transcript-avatar {
+  display: grid; place-items: center; flex: none; width: 38px; height: 38px;
+  color: var(--green); background: var(--bg); border: 1px solid var(--line); border-radius: 50%; font-weight: 700;
+}
+.transcript-contact { display: grid; gap: 3px; min-width: 0; }
+.transcript-name { overflow: hidden; color: var(--ink); font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
+.transcript-time { color: var(--muted); font-size: 12px; }
+.transcript-status {
+  flex: none; padding: 5px 9px; color: var(--muted); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 999px; font-size: 11px; font-weight: 650;
+}
+.transcript-status[data-state=done] { color: oklch(45% .1 153); background: oklch(96% .025 153); border-color: oklch(88% .045 153); }
+.transcript-status[data-state=pending], .transcript-status[data-state=processing] { color: oklch(48% .1 75); background: oklch(96% .035 80); border-color: oklch(88% .05 80); }
+.transcript-status[data-state=error] { color: oklch(48% .13 25); background: oklch(96% .025 25); border-color: oklch(88% .045 25); }
+[data-theme=dark] .transcript-status[data-state=done] { color: oklch(78% .11 153); background: oklch(29% .045 153); border-color: oklch(40% .06 153); }
+[data-theme=dark] .transcript-status[data-state=pending], [data-theme=dark] .transcript-status[data-state=processing] { color: oklch(82% .11 78); background: oklch(30% .05 78); border-color: oklch(41% .065 78); }
+[data-theme=dark] .transcript-status[data-state=error] { color: oklch(78% .12 25); background: oklch(30% .05 25); border-color: oklch(42% .07 25); }
+.transcript-text { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap; }
+.transcript-text.is-long { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 5; }
+.transcript-full { color: var(--muted); font-size: 13px; }
+.transcript-full summary { width: fit-content; color: var(--green); cursor: pointer; font-weight: 650; }
+.transcript-full p { margin: 8px 0 0; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap; }
+.transcript-open { justify-self: start; color: var(--green); font-size: 13px; font-weight: 650; text-decoration: none; }
+.transcript-open:hover { text-decoration: underline; text-underline-offset: 3px; }
+.transcript-open:focus-visible, #transcriptions-view button:focus-visible, #transcriptions-view input:focus-visible, #transcriptions-view select:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+@media(max-width:650px) {
+  #transcriptions-view .audit-filters { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  #transcriptions-view #transcript-search { grid-column: 1 / -1; width: 100%; }
+  #transcriptions-view #transcript-status { min-width: 0; width: 100%; }
+  #transcriptions-view #transcript-filter, #transcriptions-view #transcript-refresh { padding-inline: 12px; }
+  #transcriptions-view #transcript-refresh { grid-column: 1 / -1; }
+  .transcript-card { padding: 14px; }
+  .transcript-card-head { align-items: flex-start; }
+}
 .page-skeleton { padding: 8px 0; }
 .page-skeleton-title, .page-skeleton-subtitle, .page-skeleton-panel span {
   display: block;

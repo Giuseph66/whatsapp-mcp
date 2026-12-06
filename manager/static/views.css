@@ -162,10 +162,10 @@
 #chats-view .conversation-list .pagination button { padding: 8px; font-size: 12px; color: var(--wa-text); background: transparent; border-color: var(--wa-line); }
 
 /* --- cabeçalho da conversa --- */
-#chats-view .conversation { position: relative; background: var(--wa-bg); }
+#chats-view .conversation { position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; overflow: hidden; background: var(--wa-bg); }
 .conv-actions { grid-area: tools; display: flex; gap: 2px; }
 #chats-view .conversation .viewer-title {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "id tools";
+  position: sticky; top: 0; z-index: 2; display: grid; flex: none; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "id tools";
   gap: 8px 12px; align-items: center; min-height: 60px; padding: 8px 12px 8px 16px;
   background: var(--wa-header); border-bottom: 1px solid var(--wa-line);
 }
@@ -198,14 +198,14 @@
 #chats-view[data-select=on] .message-form { display: none; }
 
 /* --- histórico no topo --- */
-.history-bar { display: flex; justify-content: center; gap: 8px; padding: 8px 8px 0; background: var(--wa-bg); }
+.history-bar { display: flex; flex: none; justify-content: center; gap: 8px; padding: 8px 8px 0; background: var(--wa-bg); }
 .history-bar button { width: auto; margin: 0; padding: 6px 14px; font-size: 13px; font-weight: 700; color: var(--wa-text); background: var(--wa-sep); border: 0; border-radius: 16px; box-shadow: var(--wa-shadow); }
 .history-bar button:disabled { display: none; }
 .history-bar:not(:has(button:enabled)) { display: none; }
 #chats-view .conversation > .pagination:empty { display: none; }
 
 /* --- mensagens --- */
-#chats-view .message-list { display: flex; flex-direction: column; gap: 2px; padding: 10px clamp(16px, 6%, 64px) 16px; background: var(--wa-bg); }
+#chats-view .message-list { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; gap: 2px; padding: 10px clamp(16px, 6%, 64px) 16px; background: var(--wa-bg); }
 #chats-view[data-select=on] .message-list { padding-left: max(48px, 6%); }
 #chats-view .message {
   position: relative; display: flex; flex-direction: column; align-self: flex-start; max-width: min(65%, 560px); width: fit-content; margin: 10px 0 0; padding: 6px 9px 7px;
@@ -253,7 +253,7 @@
 #chats-view .message-list > .empty:only-child { max-width: 320px; margin: auto; padding: 14px 18px; font-size: 14px; text-align: center; color: var(--wa-meta); background: var(--wa-sep); border-radius: 10px; box-shadow: var(--wa-shadow); }
 
 /* --- composer --- */
-#chats-view .message-form { display: flex; align-items: flex-end; gap: 8px; padding: 8px 12px; background: var(--wa-header); border-top: 0; }
+#chats-view .message-form { display: flex; flex: none; align-items: flex-end; gap: 8px; padding: 8px 12px; background: var(--wa-header); border-top: 0; }
 #chats-view .attachment-button { flex: none; width: 42px; height: 42px; margin: 0; font-size: 26px; color: var(--wa-meta); background: transparent; border: 0; border-radius: 50%; }
 #chats-view #message-input {
   flex: 1; min-height: 42px; max-height: 140px; padding: 10px 14px; font-size: 15px; line-height: 1.4; resize: none; overflow-y: auto;

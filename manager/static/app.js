@@ -49,7 +49,7 @@ document.getElementById('reconnect').addEventListener('click', async () => {
 
 function initChats() {
   document.title = 'Conversas · WhatsApp MCP Manager';
-  let chatPage = 0, messagePage = 0, currentChat = null, chatTimer, messageTimer, messageRequest = 0; const selected = new Map();
+  let chatPage = 0, messagePage = 0, currentChat = null, chatTimer, messageTimer, messageRequest = 0, renderedChat = ''; const selected = new Map();
   const list = document.getElementById('chat-list'), messages = document.getElementById('conversation-messages');
   const chatSearch = document.getElementById('chat-search'), messageSearch = document.getElementById('message-search');
   async function fetchJson(url) {
@@ -82,6 +82,8 @@ function initChats() {
     try {
       const data = await fetchJson('/api/messages?' + messageParams(requestedChat, messagePage));
       if (!currentChat || currentChat.jid !== requestedChat || requestNumber !== messageRequest) return;
+      const previousTop = messages.scrollTop, previousMax = Math.max(0, messages.scrollHeight - messages.clientHeight);
+      const preserveScroll = renderedChat === requestedChat && previousMax - previousTop > 48;
       messages.replaceChildren();
       if (!data.messages.length) { const p = document.createElement('p'); p.className = 'empty'; p.textContent = 'Nenhuma mensagem encontrada.'; messages.append(p); }
       for (const msg of data.messages.reverse()) {
@@ -97,7 +99,10 @@ function initChats() {
       }
       document.getElementById('messages-prev').disabled = messagePage === 0;
       document.getElementById('messages-next').disabled = data.messages.length < 50;
-      messages.scrollTop = messages.scrollHeight;
+      messages.scrollTop = preserveScroll
+        ? Math.min(previousTop, Math.max(0, messages.scrollHeight - messages.clientHeight))
+        : messages.scrollHeight;
+      renderedChat = requestedChat;
     } catch (_) { messages.textContent = 'Não foi possível carregar as mensagens.'; }
   }
   function messageParams(jid, page) {
@@ -147,9 +152,21 @@ function initChats() {
     const saved = JSON.parse(localStorage.getItem('selectedChat') || 'null');
     if (saved && typeof saved.jid === 'string' && saved.jid.length <= 120 && (!saved.name || typeof saved.name === 'string')) {
       currentChat = saved; messageSearch.disabled = false;
-      document.getElementById('chat-title').textContent = saved.name || saved.jid;
+      document.getElementById('chat-title').textContent = saved.name && saved.name !== saved.jid ? saved.name : saved.jid.split('@')[0];
       document.getElementById('message-input').disabled = false; document.getElementById('message-send').disabled = false; attachment.disabled = false; document.getElementById('export-chat').disabled = false; for (const id of ['message-after','message-before','message-type']) document.getElementById(id).disabled = false;
-      initialMessages = loadMessages();
+      initialMessages = (async () => {
+        try {
+          const params = new URLSearchParams({q: saved.jid, kind: saved.jid.endsWith('@g.us') ? 'group' : 'direct'});
+          const data = await fetchJson('/api/chats?' + params);
+          const chat = data.chats.find(item => item.jid === saved.jid);
+          if (chat) {
+            currentChat = chat;
+            document.getElementById('chat-title').textContent = chat.name || chat.jid.split('@')[0];
+            localStorage.setItem('selectedChat', JSON.stringify({jid: chat.jid, name: chat.name}));
+          }
+        } catch (_) {}
+        await loadMessages();
+      })();
     }
   } catch (_) {}
   return Promise.all([loadChats(), initialMessages]);
@@ -370,20 +387,110 @@ function initSettings() {
 function initTranscriptions() {
   document.title = 'Transcrições · WhatsApp MCP Manager';
   const list = document.getElementById('transcript-list');
+  list.classList.remove('audit-list');
+  list.classList.add('transcript-list');
+  const controls = document.querySelector('#transcriptions-view .audit-filters');
+  const search = document.getElementById('transcript-search');
+  search.placeholder = 'Contato ou palavra transcrita';
+  search.setAttribute('aria-label', 'Buscar contato ou texto transcrito');
+  const refresh = document.createElement('button');
+  refresh.id = 'transcript-refresh';
+  refresh.type = 'button';
+  refresh.setAttribute('aria-label', 'Atualizar transcrições recentes');
+  refresh.innerHTML = '<span aria-hidden="true">↻</span> Atualizar';
+  controls.append(refresh);
+  const filter = document.getElementById('transcript-filter');
   async function load() {
+    list.setAttribute('aria-busy', 'true');
+    refresh.disabled = true;
+    refresh.setAttribute('aria-label', 'Atualizando transcrições');
     try {
-      const params = new URLSearchParams({q: document.getElementById('transcript-search').value, status: document.getElementById('transcript-status').value});
-      const response = await fetch('/api/transcriptions/list?' + params); if (response.status === 401) {location.reload(); return;} if (!response.ok) throw Error();
-      const data = await response.json(); list.replaceChildren();
-      if (!data.transcriptions.length) { const p = document.createElement('p'); p.className = 'empty'; p.textContent = 'Nenhuma transcrição encontrada.'; list.append(p); }
-      for (const row of data.transcriptions) {
-        const item = document.createElement('article'), title = document.createElement('strong'), text = document.createElement('p'), link = document.createElement('a'); item.className = 'audit-row';
-        title.textContent = row.chat_jid + ' · ' + row.status; text.textContent = row.text || (row.status === 'error' ? 'Falha ao transcrever.' : 'Aguardando processamento.');
-        link.href = '/chats?c=' + encodeURIComponent(row.chat_jid); link.textContent = 'Abrir conversa'; link.addEventListener('click', () => { try {localStorage.setItem('selectedChat', JSON.stringify({jid: row.chat_jid, name: row.chat_jid}));} catch (_) {} });
-        item.append(title, text, link); list.append(item);
+      const query = search.value.trim(), status = document.getElementById('transcript-status').value;
+      const makeParams = q => new URLSearchParams({q, status});
+      const fetchRows = async params => {
+        const response = await fetch('/api/transcriptions/list?' + params);
+        if (response.status === 401) { location.reload(); throw Error(); }
+        if (!response.ok) throw Error();
+        return (await response.json()).transcriptions;
+      };
+      const [recentRows, textMatches] = query
+        ? await Promise.all([fetchRows(makeParams('')), fetchRows(makeParams(query))])
+        : [await fetchRows(makeParams('')), []];
+      const rowsById = new Map();
+      for (const row of [...recentRows, ...textMatches]) rowsById.set(row.chat_jid + ':' + row.message_id, row);
+      const normalized = query.toLocaleLowerCase('pt-BR');
+      const rows = [...rowsById.values()]
+        .filter(row => !query || (row.contact_name + ' ' + (row.text || '') + ' ' + row.chat_jid).toLocaleLowerCase('pt-BR').includes(normalized))
+        .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
+        .slice(0, 50);
+      list.replaceChildren();
+      if (!rows.length) {
+        const p = document.createElement('p'); p.className = 'empty';
+        p.textContent = query ? 'Nenhum contato ou texto encontrado.' : 'Nenhuma transcrição encontrada.';
+        list.append(p);
+      }
+      for (const row of rows) {
+        const item = document.createElement('article'), head = document.createElement('div');
+        const identity = document.createElement('div'), avatar = document.createElement('span'), details = document.createElement('div');
+        const title = document.createElement('strong'), time = document.createElement('time'), badge = document.createElement('span');
+        item.className = 'transcript-card';
+        head.className = 'transcript-card-head';
+        identity.className = 'transcript-identity';
+        avatar.className = 'transcript-avatar';
+        const name = row.contact_name || row.chat_jid.split('@')[0];
+        avatar.textContent = name.trim().slice(0, 1).toLocaleUpperCase('pt-BR');
+        avatar.setAttribute('aria-hidden', 'true');
+        details.className = 'transcript-contact';
+        title.className = 'transcript-name';
+        title.textContent = name;
+        time.className = 'transcript-time';
+        time.dateTime = row.updated_at || '';
+        const date = row.updated_at ? new Date(row.updated_at) : null;
+        time.textContent = date && !Number.isNaN(date.getTime()) ? date.toLocaleString('pt-BR', {dateStyle: 'short', timeStyle: 'short'}) : '';
+        details.append(title, time);
+        identity.append(avatar, details);
+        const labels = {pending: 'Na fila', processing: 'Processando', done: 'Concluída', error: 'Com erro'};
+        badge.className = 'transcript-status';
+        badge.dataset.state = row.status;
+        badge.textContent = labels[row.status] || row.status;
+        head.append(identity, badge);
+        const text = document.createElement('p');
+        text.className = 'transcript-text';
+        const transcript = row.text || (row.status === 'error' ? 'Falha ao transcrever.' : 'Aguardando processamento.');
+        text.textContent = transcript;
+        let fullText = null;
+        if (row.text && row.text.length > 420) {
+          text.classList.add('is-long');
+          fullText = document.createElement('details');
+          fullText.className = 'transcript-full';
+          const summary = document.createElement('summary'), complete = document.createElement('p');
+          summary.textContent = 'Ler transcrição completa';
+          complete.textContent = row.text;
+          fullText.append(summary, complete);
+        }
+        const link = document.createElement('a');
+        link.className = 'transcript-open';
+        link.href = '/chats?c=' + encodeURIComponent(row.chat_jid);
+        link.textContent = 'Abrir conversa';
+        link.addEventListener('click', () => {
+          try {
+            localStorage.setItem('selectedChat', JSON.stringify({jid: row.chat_jid, name: name === row.chat_jid ? '' : name}));
+          } catch (_) {}
+        });
+        item.append(head, text);
+        if (fullText) item.append(fullText);
+        item.append(link);
+        list.append(item);
       }
     } catch (_) { list.textContent = 'Não foi possível carregar as transcrições.'; }
+    finally {
+      list.setAttribute('aria-busy', 'false');
+      refresh.disabled = false;
+      refresh.setAttribute('aria-label', 'Atualizar transcrições recentes');
+    }
   }
-  document.getElementById('transcript-filter').addEventListener('click', load);
+  filter.addEventListener('click', load);
+  search.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); load(); } });
+  refresh.addEventListener('click', load);
   return load();
 }

@@ -537,7 +537,11 @@ async def chats(request: Request) -> Response:
         with closing(open_messages()) as db:
             db.row_factory = sqlite3.Row
             rows = db.execute("SELECT jid, name, last_message_time FROM chats WHERE (? = '' OR (? = 'group' AND jid LIKE '%@g.us') OR (? = 'direct' AND (jid LIKE '%@s.whatsapp.net' OR jid LIKE '%@lid'))) AND (instr(lower(coalesce(name, '')), lower(?)) > 0 OR instr(jid, ?) > 0) ORDER BY last_message_time DESC, jid LIMIT 50 OFFSET ?", (kind, kind, kind, query, query, page * 50)).fetchall()
-            return JSONResponse({'chats': [dict(row) for row in rows]})
+            chats = [dict(row) for row in rows]
+            names = catalog().display_names([chat['jid'] for chat in chats], {chat['jid']: chat.get('name') for chat in chats})
+            for chat in chats:
+                chat['name'] = names.get(chat['jid']) or chat['jid'].split('@')[0]
+            return JSONResponse({'chats': chats})
     except ValueError:
         return JSONResponse({'error': 'Filtro inválido'}, status_code=400)
     except sqlite3.Error:
@@ -877,6 +881,9 @@ async def transcription_list(request: Request) -> Response:
         return JSONResponse({'error': 'Não autenticado'}, status_code=401)
     try:
         rows = transcriptions.search(agent_store(), request.query_params.get('q', ''), status=request.query_params.get('status', ''), page=int(request.query_params.get('page', '0')))
+        names = catalog().display_names([row['chat_jid'] for row in rows])
+        for row in rows:
+            row['contact_name'] = names.get(row['chat_jid']) or row['chat_jid'].split('@')[0]
         return JSONResponse({'transcriptions': rows})
     except ValueError:
         return JSONResponse({'error': 'Filtro inválido'}, status_code=400)

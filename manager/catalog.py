@@ -43,6 +43,69 @@ class Catalog:
             params.extend([limit, page * limit])
             return [dict(row) for row in db.execute(sql, params).fetchall()]
 
+    def display_names(self, jids: list[str], stored_names: dict[str, str] | None = None) -> dict[str, str]:
+        unique = list(dict.fromkeys(jid for jid in jids if isinstance(jid, str) and jid))
+        names: dict[str, str] = {}
+        if not unique:
+            return names
+        with closing(sqlite3.connect(':memory:')) as db:
+            messages_available = self.messages.is_file()
+            contacts_available = self.contacts.is_file()
+            if messages_available:
+                db.execute('ATTACH DATABASE ? AS msg', (self.messages.resolve().as_uri() + '?mode=ro',))
+            if contacts_available:
+                db.execute('ATTACH DATABASE ? AS wa', (self.contacts.resolve().as_uri() + '?mode=ro',))
+            for jid in unique:
+                bare = jid.split('@', 1)[0]
+                stored = (stored_names or {}).get(jid)
+                if stored is None and messages_available:
+                    try:
+                        row = db.execute('SELECT name FROM msg.chats WHERE jid = ?', (jid,)).fetchone()
+                        stored = row[0] if row else None
+                    except sqlite3.Error:
+                        pass
+                stored = stored.strip() if isinstance(stored, str) else ''
+                if stored and stored not in (jid, bare, 'Group ' + bare):
+                    names[jid] = stored
+                    continue
+
+                candidates = [jid, bare, bare + '@s.whatsapp.net', bare + '@lid']
+                phones = [bare]
+                if bare.isdigit() and bare.startswith('55'):
+                    if len(bare) == 12:
+                        phones.append(bare[:4] + '9' + bare[4:])
+                    elif len(bare) == 13 and bare[4] == '9':
+                        phones.append(bare[:4] + bare[5:])
+                candidates.extend(value for phone in phones for value in (phone, phone + '@s.whatsapp.net'))
+                if contacts_available and not jid.endswith('@g.us'):
+                    try:
+                        for phone in phones:
+                            mapping = db.execute(
+                                'SELECT pn, lid FROM wa.whatsmeow_lid_map WHERE pn = ? OR lid = ? LIMIT 1',
+                                (phone, phone),
+                            ).fetchone()
+                            if mapping:
+                                pn, lid = mapping
+                                candidates.extend((pn, pn + '@s.whatsapp.net', lid, lid + '@lid'))
+                    except sqlite3.Error:
+                        pass
+                    candidates = list(dict.fromkeys(candidates))
+                    try:
+                        placeholders = ','.join('?' for _ in candidates)
+                        rows = db.execute(
+                            'SELECT their_jid, full_name, push_name, first_name, business_name '
+                            'FROM wa.whatsmeow_contacts WHERE their_jid IN (' + placeholders + ')',
+                            candidates,
+                        ).fetchall()
+                        contact_names = {row[0]: next((value.strip() for value in row[1:] if value and value.strip()), '') for row in rows}
+                        resolved = next((contact_names.get(candidate) for candidate in candidates if contact_names.get(candidate)), '')
+                    except sqlite3.Error:
+                        resolved = ''
+                else:
+                    resolved = ''
+                names[jid] = resolved or (stored if stored and stored != jid else bare)
+        return names
+
     def update_contact(self, jid: str, category: str, notes: str, tags: str, auto_transcribe: bool | None = None) -> None:
         if not isinstance(jid, str) or len(jid) > 120 or not JID.fullmatch(jid) or jid.endswith('@g.us'):
             raise ValueError('Contato inválido')

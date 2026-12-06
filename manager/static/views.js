@@ -257,6 +257,23 @@
       if (ago === 1) return 'Ontem';
       return (date.getFullYear() === new Date().getFullYear() ? dayFmt : dayYearFmt).format(date);
     }
+    let renderedChatJid = '', messageScroll = null;
+    function rememberMessageScroll() {
+      const jid = savedChat()?.jid;
+      if (!jid || jid !== renderedChatJid) return;
+      const max = Math.max(0, messages.scrollHeight - messages.clientHeight);
+      messageScroll = { jid, top: messages.scrollTop, atBottom: max - messages.scrollTop <= 48 };
+    }
+    messages.addEventListener('scroll', rememberMessageScroll, { passive: true });
+    function restoreMessageScroll() {
+      const jid = savedChat()?.jid;
+      if (!jid) return;
+      if (jid === renderedChatJid && messageScroll?.jid === jid && !messageScroll.atBottom) {
+        messages.scrollTop = Math.min(messageScroll.top, Math.max(0, messages.scrollHeight - messages.clientHeight));
+      } else if (jid !== renderedChatJid) messageScroll = null;
+      renderedChatJid = jid;
+      requestAnimationFrame(rememberMessageScroll);
+    }
     const messageObserver = new MutationObserver(decorateMessages);
     function decorateMessages() {
       messageObserver.disconnect(); // nossas inserções não podem disparar o observador de novo
@@ -296,6 +313,7 @@
         item.setAttribute('aria-label', label);
       }
       updateSelection();
+      restoreMessageScroll();
       messageObserver.observe(messages, { childList: true });
     }
     messageObserver.observe(messages, { childList: true });
