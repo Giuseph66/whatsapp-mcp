@@ -91,7 +91,18 @@ def test_read_send_grants_both_scopes_in_one_approval(tmp_path):
     assert perms(store, agent, GROUP) == set(access_requests.READ + ('read_groups',) + access_requests.SEND)
     service = secure.SecureService(store, token, messages)
     assert service.chat(GROUP)['jid'] == GROUP
+    assert store.allowed(agent, 'transcribe_audio', GROUP)
+    assert access_requests.create(store, messages, agent, GROUP, 'transcribe')['status'] == 'approved'
     assert service.request_send_message(GROUP, 'Oi!')['status'] == 'pending'
+
+
+def test_read_scope_includes_transcription(tmp_path):
+    store = make_store(tmp_path)
+    agent, _ = store.create_agent('Agente')
+    request = access_requests.create(store, tmp_path / 'messages.db', agent, DM, 'read')
+    access_requests.decide(store, request['request_id'], True, 'admin')
+    assert store.allowed(agent, 'transcribe_audio', DM)
+    assert access_requests.create(store, tmp_path / 'messages.db', agent, DM, 'transcribe')['status'] == 'approved'
 
 
 def test_dedupe_cooldown_limit_and_expiry(tmp_path):

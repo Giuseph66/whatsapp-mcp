@@ -52,6 +52,37 @@ def test_agent_transcription_requires_explicit_grant(audio_store):
     with pytest.raises(PermissionError): svc.transcription(jid, mid, False)
 
 
+def test_read_messages_allows_transcription_only_for_that_chat(audio_store):
+    store, media = audio_store
+    agent, token = store.create_agent('Agent')
+    svc = SecureService(store, token, media.store / 'messages.db')
+    jid, mid = '123@s.whatsapp.net', 'ABC'
+    store.grant(agent, 'read_messages', jid)
+    assert svc.transcription(jid, mid, True)['status'] == 'pending'
+    assert svc.transcription(jid, mid, False)['status'] == 'pending'
+    assert svc.search_transcriptions(jid, 'texto') == []
+    with pytest.raises(PermissionError): svc.transcription('456@s.whatsapp.net', mid, True)
+    store.ungrant(agent, 'read_messages', jid)
+    with pytest.raises(PermissionError): svc.transcription(jid, mid, False)
+
+
+def test_grant_with_ninth_digit_covers_audio_stored_without_it(audio_store):
+    store, media = audio_store
+    with_nine, stored = '5511988887777@s.whatsapp.net', '551188887777@s.whatsapp.net'
+    with sqlite3.connect(media.store / 'messages.db') as db:
+        db.execute("INSERT INTO messages VALUES ('DEF', ?, 'audio', 'voice.ogg')", (stored,))
+    with sqlite3.connect(media.store / 'whatsapp.db') as db:
+        db.execute('CREATE TABLE whatsmeow_lid_map (lid TEXT PRIMARY KEY, pn TEXT UNIQUE NOT NULL)')
+    agent, token = store.create_agent('Agent')
+    svc = SecureService(store, token, media.store / 'messages.db')
+    store.grant(agent, 'read_messages', with_nine)
+    for jid in (stored, with_nine):
+        assert svc.transcription(jid, 'DEF', True)['status'] == 'pending'
+        assert svc.transcription(jid, 'DEF', False)['status'] == 'pending'
+        assert svc.search_transcriptions(jid, 'texto') == []
+    with pytest.raises(PermissionError): svc.transcription('551188887778@s.whatsapp.net', 'DEF', True)
+
+
 def test_search_transcriptions_is_scoped(audio_store):
     store, media = audio_store
     agent, token = store.create_agent('Agent')

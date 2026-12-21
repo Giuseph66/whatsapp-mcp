@@ -74,8 +74,21 @@ class SecureService:
         with self.access.connect() as db:
             allowed = db.execute(f"""SELECT 1 FROM agents a JOIN agent_permissions p ON p.agent_id = a.id
                 WHERE a.id = ? AND a.active = 1 AND a.paused = 0
-                AND p.permission = ? AND p.chat_jid IN ({placeholders})""", (agent, permission, *candidates)).fetchone()
+                AND (p.permission = ? OR (? = 'transcribe_audio' AND p.permission = 'read_messages'))
+                AND p.chat_jid IN ({placeholders})""", (agent, permission, permission, *candidates)).fetchone()
         return candidates if allowed else []
+
+    def _message_chat(self, candidates: list[str], message_id: str) -> str:
+        """Forma do JID sob a qual a mensagem foi gravada (nono dígito, LID); sem achar, a informada."""
+        if len(candidates) == 1:
+            return candidates[0]
+        placeholders = ','.join('?' for _ in candidates)
+        try:
+            with closing(sqlite3.connect(self.messages.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+                row = db.execute(f'SELECT chat_jid FROM messages WHERE id = ? AND chat_jid IN ({placeholders}) LIMIT 1', (message_id, *candidates)).fetchone()
+        except sqlite3.Error:
+            return candidates[0]  # quem abre a mídia informa a falha do banco
+        return row[0] if row else candidates[0]
 
     def chat(self, chat_jid: str) -> dict:
         started = time.monotonic()
@@ -247,15 +260,16 @@ class SecureService:
         agent = self.access.authenticate(self.token)
         status, result = 'error', []
         try:
-            if not agent or not self.access.allowed(agent, 'transcribe_audio', chat_jid):
+            candidates = self._authorized_chat_candidates(agent, 'transcribe_audio', chat_jid)
+            if not candidates:
                 status = 'denied'
                 raise PermissionError('Acesso não autorizado')
-            result = transcriptions.search(self.access, query, jid=chat_jid, status='done', limit=limit, page=page)
+            result = [row for jid in candidates for row in transcriptions.search(self.access, query, jid=jid, status='done', limit=limit, page=page)][:limit]
             status = 'success'
             return result
         finally:
             with self.access.connect() as db:
-                unique = sum(db.execute('INSERT OR IGNORE INTO mcp_message_access VALUES (?, ?, ?)', (agent, chat_jid, row['message_id'])).rowcount for row in result)
+                unique = sum(db.execute('INSERT OR IGNORE INTO mcp_message_access VALUES (?, ?, ?)', (agent, row['chat_jid'], row['message_id'])).rowcount for row in result)
                 db.execute('INSERT INTO mcp_calls (request_id, agent_id, tool, chat_jid, result_count, new_unique_count, duration_ms, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', (str(uuid.uuid4()), agent, 'search_transcriptions', chat_jid if isinstance(chat_jid, str) and len(chat_jid) <= 120 else None, len(result), unique, int((time.monotonic() - started) * 1000), status))
 
     def transcription(self, chat_jid: str, message_id: str, enqueue: bool) -> dict:
@@ -263,10 +277,12 @@ class SecureService:
         agent = self.access.authenticate(self.token)
         status = 'error'
         try:
-            if not agent or not self.access.allowed(agent, 'transcribe_audio', chat_jid):
+            candidates = self._authorized_chat_candidates(agent, 'transcribe_audio', chat_jid)
+            if not candidates:
                 status = 'denied'
                 raise PermissionError('Acesso não autorizado')
-            result = transcriptions.enqueue(self.access, MediaService(self.messages.parent), chat_jid, message_id) if enqueue else transcriptions.get(self.access, chat_jid, message_id)
+            jid = self._message_chat(candidates, message_id)
+            result = transcriptions.enqueue(self.access, MediaService(self.messages.parent), jid, message_id) if enqueue else transcriptions.get(self.access, jid, message_id)
             status = 'success'
             return result or {'status': 'none'}
         finally:
@@ -277,14 +293,15 @@ class SecureService:
         started = time.monotonic()
         agent, status, count = self.access.authenticate(self.token), 'error', 0
         try:
-            if not self._authorized_chat_candidates(agent, 'read_media', chat_jid):
+            candidates = self._authorized_chat_candidates(agent, 'read_media', chat_jid)
+            if not candidates:
                 status = 'denied'
                 raise PermissionError('Acesso não autorizado')
             try:
                 media_preview.validate_max_dimension(max_dimension)
             except media_preview.PreviewError:
                 raise ValueError('Dimensão inválida') from None
-            source, kind, mime, _, size = await MediaService(self.messages.parent).open(chat_jid, message_id)
+            source, kind, mime, _, size = await MediaService(self.messages.parent).open(self._message_chat(candidates, message_id), message_id)
             with source:
                 if kind not in ('image', 'sticker', 'video') or mime == 'application/octet-stream' or size > 20 * 1024 * 1024:
                     raise ValueError('Mídia não suportada ou excede 20 MiB')
@@ -326,10 +343,11 @@ class SecureService:
         audit_jid = chat_jid if isinstance(chat_jid, str) and len(chat_jid) <= 120 else None
         status, count = 'error', 0
         try:
-            if not self._authorized_chat_candidates(agent, 'read_media', chat_jid):
+            candidates = self._authorized_chat_candidates(agent, 'read_media', chat_jid)
+            if not candidates:
                 status = 'denied'
                 raise PermissionError('Acesso não autorizado')
-            file, kind, mime, name, size = await MediaService(self.messages.parent).open(chat_jid, message_id)
+            file, kind, mime, name, size = await MediaService(self.messages.parent).open(self._message_chat(candidates, message_id), message_id)
             with file:
                 if size > 1024 * 1024:
                     raise ValueError('Mídia excede o limite MCP de 1 MiB; use a interface local.')
@@ -846,8 +864,8 @@ async def request_access(chat: str, scope: str, reason: str = '', wait_seconds: 
 
     Use quando outra ferramenta responder 'Acesso não autorizado'.
     chat: JID (ex. 5511999999999@s.whatsapp.net, 123@g.us) ou número de telefone com DDI.
-    scope: 'read' (mensagens, mídias, contato), 'send' (enviar texto e arquivos),
-           'read_send' ou 'leitura+envio' (ler e enviar), 'transcribe' (transcrever) ou 'full' (ler e transcrever).
+    scope: 'read' (mensagens, mídias, contato e transcrição de áudio), 'send' (enviar texto e arquivos),
+           'read_send' ou 'leitura+envio' (ler, transcrever e enviar), 'transcribe' (transcrever) ou 'full' (ler e transcrever).
     Para iniciar uma conversa individual, use 'send' ou 'read_send' com o telefone com DDI,
     aguarde a aprovação e passe o chat_jid retornado para send_message.
     direct_send: por padrão, a aprovação de 'send' ou 'read_send' autoriza envio direto dentro das regras do painel.

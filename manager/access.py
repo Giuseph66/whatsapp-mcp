@@ -117,4 +117,5 @@ class AccessStore:
         with self.connect() as db:
             return bool(db.execute('''SELECT 1 FROM agents a JOIN agent_permissions p ON p.agent_id = a.id
                 WHERE a.id = ? AND a.active = 1
-                AND p.permission = ? AND p.chat_jid = ?''', (agent_id, permission, chat_jid)).fetchone())
+                AND (p.permission = ? OR (? = 'transcribe_audio' AND p.permission = 'read_messages'))
+                AND p.chat_jid = ?''', (agent_id, permission, permission, chat_jid)).fetchone())

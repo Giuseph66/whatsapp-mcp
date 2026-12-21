@@ -21,11 +21,11 @@ TRANSCRIBE = ('transcribe_audio',)
 SCOPES = ('read', 'send', 'transcribe', 'full', 'read_send')
 SEND_SCOPES = ('send', 'read_send')
 LABELS = {
-    'read': 'Ler mensagens, mídias e dados da conversa',
+    'read': 'Ler mensagens, mídias e dados da conversa e transcrever áudios',
     'send': 'Enviar mensagens e arquivos',
     'transcribe': 'Transcrever áudios',
     'full': 'Contexto completo: ler tudo e transcrever áudios',
-    'read_send': 'Ler a conversa e enviar mensagens e arquivos',
+    'read_send': 'Ler a conversa, transcrever áudios e enviar mensagens e arquivos',
 }
 DEFAULTS = {
     'notify_desktop': True, 'urgency': 'critical', 'auto_send': True, 'expire_minutes': 30, 'cooldown_minutes': 10, 'max_pending': 5,
@@ -202,6 +202,8 @@ def create(store, messages_db: Path, agent_id: str, chat: str, scope: str, reaso
             raise PermissionError('Acesso não autorizado')
         for candidate in candidates:
             have = {row[0] for row in db.execute('SELECT permission FROM agent_permissions WHERE agent_id = ? AND chat_jid = ?', (agent_id, candidate))}
+            if 'read_messages' in have:
+                have.add('transcribe_audio')
             if wanted <= have:
                 return {'status': 'approved', 'chat_jid': candidate, 'scope': scope, 'direct_send': direct_send, 'message': 'Acesso já concedido.'}
         existing = db.execute("SELECT id, chat_jid FROM access_requests WHERE agent_id = ? AND scope = ? AND status = 'pending' AND direct_send = ? AND chat_jid IN (" + placeholders + ") ORDER BY created_at LIMIT 1", (agent_id, scope, direct_send, *candidates)).fetchone()
